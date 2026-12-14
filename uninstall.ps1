@@ -50,6 +50,11 @@ if (Test-Path -LiteralPath $TabCmd) {
 } else {
     Write-Host 'tab.cmd was not found - nothing to remove.'
 }
+$OpenCmd = Join-Path $ProjectRoot 'Open-TAB.cmd'
+if (Test-Path -LiteralPath $OpenCmd) {
+    Remove-Item -LiteralPath $OpenCmd -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $OpenCmd)) { $Removed += 'Open-TAB.cmd' }
+}
 
 # Old broken environments that the installer renamed aside.
 $BrokenDirs = @(Get-ChildItem -LiteralPath $ProjectRoot -Directory -Filter '.venv.broken-*' -ErrorAction SilentlyContinue)

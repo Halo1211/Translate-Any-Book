@@ -15,4 +15,9 @@ __pycache__/
 build/
 dist/
 tab.cmd
+Open-TAB.cmd
 /tab
+
+# your own books: never committed
+books/*
+!books/README.txt

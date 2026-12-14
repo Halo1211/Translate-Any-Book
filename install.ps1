@@ -198,6 +198,28 @@ if ($DryRun) {
     Set-Content -LiteralPath $TabCmdPath -Value ($TabCmdLines -join [Environment]::NewLine) -Encoding ASCII
     Write-Host 'Created tab.cmd'
 }
+# A file to double-click: opens a window in this folder where `tab <command>` works as written in the guides.
+$OpenCmdPath = Join-Path $ProjectRoot 'Open-TAB.cmd'
+$OpenCmdLines = @(
+    '@echo off',
+    'cd /d "%~dp0"',
+    'set "PATH=%~dp0;%PATH%"',
+    'title Translate Any Book',
+    'echo.',
+    'echo   Translate Any Book is ready. Type a command and press Enter, for example:',
+    'echo.',
+    'echo     tab doctor      check this computer and your AI tools',
+    'echo     tab setup       choose AI tools and the language',
+    'echo     tab --help      list every command',
+    'echo.',
+    'cmd /k prompt TAB$G$S'
+)
+if ($DryRun) {
+    Write-Would 'write "Open-TAB.cmd" (double-click it to open a TAB window)'
+} else {
+    Set-Content -LiteralPath $OpenCmdPath -Value ($OpenCmdLines -join [Environment]::NewLine) -Encoding ASCII
+    Write-Host 'Created "Open-TAB.cmd"'
+}
 
 # ---------------------------------------------------------------- doctor -----
 Write-Step 'Checking the installation (tab doctor)'
@@ -240,6 +262,7 @@ if ($DryRun) {
     Write-Host 'Dry run finished - no changes were made.' -ForegroundColor Green
 } else {
     Write-Host 'Done.' -ForegroundColor Green
-    Write-Host 'To start TAB, double-click tab.cmd in this folder (or type tab here).'
+    Write-Host 'To use TAB: double-click "Open-TAB.cmd" in this folder, then type for example: tab doctor'
+    Write-Host 'In PowerShell, type .\tab instead of tab (for example: .\tab doctor).'
 }
 exit 0

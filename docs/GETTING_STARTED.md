@@ -1,197 +1,336 @@
-# Getting started — step by step, with pictures
+# Getting started: translate your first book
 
-This guide is for people who have never used a terminal or an AI tool for something like this. Every picture
-below is a real capture from a real run of Translate Any Book (TAB) on the small example book that ships with
-it (`examples/synthetic/field_guide.pdf`, a made-up 3-page guide). Your screen will look the same, with your own
-book and folders.
+This guide assumes you have **never used a terminal or an AI tool before**. Follow the steps in order. Each step
+says exactly what to click or type, and shows a real picture of what you should see.
 
-> **The easiest way:** you do not have to type any of this yourself. Open the AI assistant you already use
-> (Claude Code, Codex, OpenCode, Hermes Agent, Gemini CLI, ...) in the TAB folder and paste one of the prompts
-> in [Ask your AI](#ask-your-ai). It reads [`AI_RUNBOOK.md`](AI_RUNBOOK.md) and does each step with you,
-> asking before anything leaves your computer.
+> **Prefer to let an AI do it?** If you already use an AI assistant (Claude Code, Codex, OpenCode, Hermes Agent…),
+> you can skip most of this: open it in the TAB folder and paste one of the prompts in
+> [Let your AI do it for you](#let-your-ai-do-it-for-you).
+
+**Time needed:** about 30 minutes the first time. After that, starting a new book takes one minute.
+
+The pictures were made on Windows. Notes for **macOS** and **Linux** are marked 🍎🐧.
 
 ---
 
-## Step 1 — Install
+## Contents
 
-| Your computer | What to do |
+1. [What you need](#what-you-need)
+2. [Two things to know first](#two-things-to-know-first)
+3. [Step 1 — Install an AI tool](#step-1--install-an-ai-tool)
+4. [Step 2 — Install Translate Any Book](#step-2--install-translate-any-book)
+5. [Step 3 — Open the TAB window](#step-3--open-the-tab-window)
+6. [Step 4 — Check your computer](#step-4--check-your-computer)
+7. [Step 5 — Choose your AI and language](#step-5--choose-your-ai-and-language)
+8. [Step 6 — Put your book in the books folder](#step-6--put-your-book-in-the-books-folder)
+9. [Step 7 — A small test first](#step-7--a-small-test-first)
+10. [Step 8 — Translate the whole book](#step-8--translate-the-whole-book)
+11. [Step 9 — Get your translated book](#step-9--get-your-translated-book)
+12. [Step 10 — Check that nothing is missing](#step-10--check-that-nothing-is-missing)
+13. [If TAB asks for your decision](#if-tab-asks-for-your-decision)
+14. [Let your AI do it for you](#let-your-ai-do-it-for-you)
+15. [Words used in this guide](#words-used-in-this-guide)
+
+---
+
+## What you need
+
+| | |
 |---|---|
-| Windows | Double-click `install.bat` (or run `install.ps1` in PowerShell). |
-| macOS / Linux | Open a terminal in the TAB folder and run `sh install.sh`. |
+| A computer | Windows 10 or 11, macOS, or Linux |
+| An internet connection | to install, and while translating with an online AI |
+| An AI account | for example a **ChatGPT Plus** or **Claude Pro** subscription. No subscription? See the free options in [AI_TOOLS.md](AI_TOOLS.md). |
+| Your book | a file: **PDF, EPUB, DOCX (Word), HTML, Markdown or TXT** |
 
-The installer makes a private Python environment inside the TAB folder. It does not change the rest of your
-computer.
+Translating a book uses your AI account's usage just as chatting with it would. TAB shows an estimate **before**
+anything is sent, and you can set a limit.
 
-## Step 2 — Check your computer: `tab doctor`
+## Two things to know first
 
-Open a terminal in the TAB folder and type:
+**1. The terminal.** A terminal is a window where you type commands instead of clicking. You will only need to
+*copy and paste* commands from this guide.
+
+| To open it on… | Do this |
+|---|---|
+| Windows | Press the **Windows key**, type `PowerShell`, press **Enter**. |
+| 🍎 macOS | Press **Cmd + Space**, type `Terminal`, press **Enter**. |
+| 🐧 Linux | Press **Ctrl + Alt + T**. |
+
+**2. Copy and paste.** Select a command in this guide and copy it (**Ctrl + C**, 🍎 **Cmd + C**). In the
+terminal, paste it with **Ctrl + V** (or right-click; 🍎 **Cmd + V**), then press **Enter**. Wait until the
+terminal is ready again (the line with `>` or `$` comes back) before typing the next command.
+
+---
+
+## Step 1 — Install an AI tool
+
+TAB uses an AI tool that you install and sign in to **once**. Pick the row that matches the account you already
+have, open the terminal, paste the command and press **Enter**:
+
+| You have… | Install | Then sign in by typing |
+|---|---|---|
+| ChatGPT Plus / Pro / Business | **Codex** — Windows: `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 \| iex"` · 🍎🐧 `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `codex` → choose **Sign in with ChatGPT** |
+| Claude Pro / Max / Team | **Claude Code** — Windows: `irm https://claude.ai/install.ps1 \| iex` · 🍎🐧 `curl -fsSL https://claude.ai/install.sh \| bash` | `claude` → follow the browser |
+| no subscription | **OpenCode** (free models) or **Ollama** (runs on your computer) | see [AI_TOOLS.md](AI_TOOLS.md) |
+
+A browser window opens to sign in. When you are signed in, close the AI tool by typing `/exit` (or pressing
+**Ctrl + C**). You never need to open it again: TAB uses it in the background.
+
+**Check:** close the terminal, open a **new** one, and type the tool's name with `--version`, for example
+`codex --version`. A version number means it worked:
+
+![Each AI tool answers with its version number](images/00-tool-versions.png)
+
+> All tools, other systems and every option: [AI_TOOLS.md](AI_TOOLS.md). Tip: a second AI tool from a different
+> company makes the checking stronger, but one is enough to start.
+
+## Step 2 — Install Translate Any Book
+
+**2a. Python.** TAB needs Python 3.10 or newer. Type `py --version` (🍎🐧 `python3 --version`). If you do not see
+`Python 3.10` or higher, download it from <https://www.python.org/downloads/> and run the installer (on Windows,
+tick **"Add python.exe to PATH"** if it is offered).
+
+**2b. Download TAB.** Open <https://github.com/Halo1211/Translate-Any-Book>, click the green **Code** button, then
+**Download ZIP**. Open your **Downloads** folder, right-click the ZIP and choose **Extract All…** Move the extracted
+folder somewhere easy to find, for example `C:\Books\Translate-Any-Book` (🍎 your *Documents* folder).
+
+**2c. Run the installer.** Open the extracted folder and **double-click `install.bat`**. If Windows shows a blue
+"Windows protected your PC" box, click **More info → Run anyway**. A window opens and installs TAB. It takes one
+or two minutes and looks like this:
+
+![The installer finds Python, installs TAB and checks the computer](images/00-install.png)
+
+🍎🐧 Open a terminal in the folder (🍎 right-click the folder → *New Terminal at Folder*) and type `sh install.sh`.
+
+Everything stays **inside this folder**. Nothing else on your computer is changed. Details and uninstalling:
+[INSTALL.md](INSTALL.md).
+
+## Step 3 — Open the TAB window
+
+In the TAB folder, **double-click `Open-TAB.cmd`**. A window opens that is ready for TAB commands:
+
+![The TAB window is ready for commands](images/00-open-tab.png)
+
+From now on, **type every `tab …` command of this guide in this window**. Close it whenever you like; double-click
+`Open-TAB.cmd` again next time.
+
+🍎🐧 Open a terminal in the TAB folder and type `./tab` instead of `tab` (for example `./tab doctor`).
+In Windows PowerShell, type `.\tab` instead of `tab`.
+
+## Step 4 — Check your computer
+
+Type:
 
 ```
 tab doctor
 ```
 
-![tab doctor shows the computer, the suggested speed setting and every AI tool it found](images/01-doctor.png)
+![tab doctor shows the computer and which AI tools were found](images/01-doctor.png)
 
-What you see:
+Look at the list **AI tools on this computer**. The tool you installed in step 1 should say **found**. If it
+says *not found*, close the window, sign in to the tool again (step 1) and open the TAB window again.
 
-- **Hardware** and a **suggested speed setting** (only a suggestion).
-- **AI tools found on this computer**: `[OK ]` means TAB found it. *verified* means TAB has been tested with that
-  tool; *untested* tools may work but have not been checked yet.
+## Step 5 — Choose your AI and language
 
-You need at least one AI tool. If none is found, install one (for example Claude Code, Codex, OpenCode or
-Ollama) and run `tab doctor` again.
-
-## Step 3 — Choose your AI tools and language: `tab setup`
+Type:
 
 ```
 tab setup
 ```
 
-The setup asks a few questions in plain words: which language to translate into (Indonesian is the default; any
-language works), which AI translates, which AI checks, and how fast to work. Press **Enter** to accept the
-recommended answer.
+TAB asks a few simple questions. **Press Enter to accept the suggested answer** (shown after *Press Enter for …*):
 
-**Privacy first.** If you pick an online AI tool, TAB asks whether pieces of your book may be sent to that
-company. If you do not say yes, nothing is saved and no book text is ever sent:
+1. **Which language** to translate into. Indonesian is suggested; type any other language, such as `Japanese`.
+2. **Which AI tools** to use, and which one **translates** and which one **checks**.
+3. **Is it a medical book?** Answer `y` for medicine, nursing, pharmacy or dentistry: TAB then takes extra care
+   with doses and units.
+4. **Speed.** The suggestion fits your computer.
+5. **Privacy.** To translate with an online AI, TAB must send pieces of your book to that company. TAB only does
+   this after you answer `y`. If you answer no, nothing is sent and TAB only uses AI on your own computer:
 
-![Without your permission the setup refuses to send book text to online AI](images/02b-privacy-guard.png)
+![Without your permission, nothing is sent to an online AI](images/02b-privacy-guard.png)
 
-When you agree (or use only AI that runs on your own computer, such as Ollama), the settings are saved and TAB
-tells you exactly what it will do:
+At the end, TAB shows what it saved:
 
-![tab setup summary: language, translator, checker, privacy choice and next steps](images/02-setup.png)
+![The setup summary: language, translator, checker, privacy choice and next steps](images/02-setup.png)
 
-> **Tip:** use a **different** AI company for the checker than for the translator. A second opinion from a
-> different AI catches more mistakes.
+You can run `tab setup` again at any time to change your choices.
 
-## Step 4 — Look before you start: `tab plan`
+## Step 6 — Put your book in the books folder
 
-```
-tab plan "C:\Books\my-book.pdf"
-```
+In the TAB folder there is a folder called **`books`**. **Copy your book file into it** (drag and drop, or
+copy-paste in File Explorer). Type `tab open books` to open that folder.
 
-![tab plan: chapters, pieces, estimated AI calls; no AI is used](images/03-plan.png)
-
-`tab plan` reads the book and estimates the work. **It does not use any AI and costs nothing.** Notice the line
-starting with `!`: TAB found a stamp printed on every page ("Downloaded from ...") and removed it so it is not
-translated. Every removed line is listed like this, so nothing disappears silently.
-
-## Step 5 — A small real test first
-
-Translate only a few pieces (or one chapter) to see the quality and the real cost before doing the whole book:
+Then ask TAB for a plan, using **only the file name** (in quotes if it contains spaces):
 
 ```
-tab start "C:\Books\my-book.pdf" --limit 3
-tab start "C:\Books\my-book.pdf" --chapters 2
+tab plan "My Book.pdf"
 ```
 
-Then check the progress:
+![tab plan: the size of the book and how many AI requests it will take; no AI is used](images/03-plan.png)
+
+The plan is free: **no AI is used and nothing is sent anywhere**. It tells you how big the book is and roughly how
+many AI requests the translation will need. Lines starting with `!` are notes: here TAB found a line printed on
+every page ("Downloaded from …") and removed it, so it is not translated.
+
+> Your book can also stay where it is: give its full path instead, for example
+> `tab plan "local-home\Downloads\My Book.pdf"`.
+
+## Step 7 — A small test first
+
+Translate only the first 3 pieces, to see the quality before doing the whole book:
+
+```
+tab start "My Book.pdf" --limit 3
+```
+
+Or translate one chapter (chapter 2 here): `tab start "My Book.pdf" --chapters 2`.
+
+Then look at the progress:
 
 ```
 tab status
 ```
 
-![tab status: pieces verified, AI calls, tokens and cost](images/05-status.png)
+![tab status: pieces translated and checked, AI requests used](images/05-status.png)
 
-*verified* means the piece passed the automatic checks (numbers, units, "do not", "at least" ...) **and** the AI
-checker(s). When the test looks good, run `tab start "C:\Books\my-book.pdf"` for the whole book. You can stop at
-any time; running the same command again continues where it stopped.
+*Verified* means the piece passed TAB's automatic checks (numbers, units, "do not", "at least"…) **and** the AI
+checker. To read the test, export it now ([step 9](#step-9--get-your-translated-book)) and come back.
 
-## Step 6 — Watch it work: `tab dashboard`
+## Step 8 — Translate the whole book
 
-```
-tab dashboard --web
-```
-
-![The local web dashboard: progress bar, usage, recent tasks and events](images/06-dashboard.png)
-
-It prints an address such as `http://127.0.0.1:8765/`; open it in your browser. The dashboard runs **only on your
-own computer** (`127.0.0.1`); nobody else can see it. It shows progress, which AI did which task, and lets you pause.
-
-## Step 7 — If TAB asks for your decision: `tab review`
-
-When a piece still has a problem after the repair rounds, TAB stops that piece and asks you instead of guessing.
+When you like the test, start the whole book:
 
 ```
-tab review
+tab start "My Book.pdf"
 ```
 
-You will see the original sentence, the translation and what is wrong. Then either:
+A long book can take hours. That is fine:
 
-- `tab retry <job>` — let the AI try to repair it again (the job name is shown by `tab status`), or
-- `tab approve <job> <piece>` — accept it yourself after checking it.
+- **You can stop at any time** (close the window or press **Ctrl + C**). Nothing is lost.
+- **To continue**, type `tab resume`. TAB continues exactly where it stopped, even after a restart or a crash.
+- **To watch the progress** in your browser, open a second TAB window and type `tab dashboard --web`, then open the
+  address it shows (it starts with `http://127.0.0.1`). This page is only visible on your own computer.
 
-Your AI assistant can explain each finding in simple words, but it should never approve for you.
+![The progress page in the browser](images/06-dashboard.png)
 
-## Step 8 — Get your book: `tab export`
+## Step 9 — Get your translated book
+
+When `tab status` says everything is verified, write the result in the formats you want:
 
 ```
-tab export --format obsidian,docx,pdf --split chapter
+tab export --format docx,pdf
 ```
 
-![tab export: which files were written, figures placed, layout check result](images/08-export.png)
+| Format | Opens with |
+|---|---|
+| `docx` | Microsoft Word, LibreOffice, Google Docs |
+| `pdf` | any PDF reader |
+| `epub` | e-book readers (Apple Books, Kobo, Calibre…) |
+| `html` | any web browser |
+| `obsidian` | the free note app Obsidian (one note per chapter, with pictures) |
+| `markdown`, `txt` | any text editor |
 
-Choose any of: `obsidian` (notes vault), `markdown`, `docx` (Word), `pdf`, `epub` (e-reader), `html`, `txt`.
-`--split chapter` makes one file per chapter; add `--bilingual` to show the original under every paragraph. You
-can also set your favourites once: `tab config set export.formats "[obsidian, docx, pdf]"`.
+Add `--split chapter` for one file per chapter, and `--bilingual` to show the original text under every
+paragraph. To get the same formats every time without typing them:
+`tab config set export.formats "[docx, pdf]"`.
 
-This is a real page of the exported PDF. The figure sits where it belongs, with its translated caption:
+![tab export: which files were written](images/08-export.png)
 
-![A page of the exported PDF in Indonesian with the figure and its caption](images/10-result-pdf.png)
+**Where is my book?** Type:
 
-And the same chapter as a web page (HTML):
+```
+tab open
+```
 
-![The exported HTML chapter](images/11-result-html.png)
+The folder with your translated book opens. It is inside the TAB folder, in **`workspace\output\<book title>`**:
 
-## Step 9 — Prove nothing was lost: `tab coverage`
+![The output folder: Word, PDF, EPUB and HTML files in the formats folder](images/12-output-folder.png)
+
+- **`formats`** — your translated book as Word, PDF, EPUB, HTML… files. **This is what most people want.**
+- **`001.md`, `002.md`…** — the same chapters as notes for Obsidian (open the whole folder as an Obsidian vault).
+- **`assets`** — the pictures of the book.
+- **`00 - Layout report.md`** — what TAB tidied in the layout.
+
+This is a page of a real exported PDF. Pictures stay next to their text, with translated captions:
+
+![A page of the translated PDF with a picture and its caption](images/10-result-pdf.png)
+
+## Step 10 — Check that nothing is missing
 
 ```
 tab coverage
 ```
 
-![tab coverage: every source sentence found, every piece translated with the same numbers](images/07-coverage.png)
+![tab coverage: every sentence of the original was found and translated](images/07-coverage.png)
 
-- **Extraction**: every sentence of the original file was read.
-- **Translation**: every piece has a translation, and its numbers match the original.
+- **Extraction 100%** — every sentence of your original file was read.
+- **Translation 100%** — every piece was translated, and all its numbers are the same as in the original.
+
+---
+
+## If TAB asks for your decision
+
+Sometimes a piece still has a problem after TAB has tried to repair it twice (for example a number that does not
+match). TAB then **stops that piece and asks you** instead of guessing. `tab status` tells you when this happens.
+
+```
+tab review
+```
+
+You see the original sentence, the translation and what is wrong. Then choose:
+
+- `tab retry` — let the AI try again, or
+- `tab approve <job> <piece>` — accept it yourself, after reading it (the exact command is shown by `tab review`).
+
+Pieces that you have not decided on are marked clearly if you export anyway (`tab export --allow-unverified`).
 
 ## Changing settings later
 
-Every setting has a short explanation in English or Indonesian:
+Every setting has a short explanation, in English or Indonesian:
 
 ```
 tab config explain export.formats --language id
 ```
 
-![tab config explain in Indonesian](images/09-config-explain.png)
+![A setting explained in Indonesian](images/09-config-explain.png)
 
-Other useful commands: `tab config get <name>`, `tab config set <name> <value>`, `tab config show --changed`
-(only what you changed), `tab config undo` (go back one change), `tab config preset free|cheap|quality|local|medical`.
+All settings: [SETTINGS.md](SETTINGS.md). Something does not work? See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ---
 
-## Ask your AI
+## Let your AI do it for you
 
-Copy one of these into the AI assistant you already use, opened in the TAB folder:
+Open your AI tool **in the TAB folder** (for example: open the TAB window, type `codex` or `claude`) and paste one
+of these prompts. The AI reads TAB's instructions for AI assistants ([AI_RUNBOOK.md](AI_RUNBOOK.md)) and does the
+steps with you. It must ask you before any text of your book is sent to an online service.
 
-> Please install Translate Any Book for me. Read `docs/AI_RUNBOOK.md` first, then run `tab doctor` and
-> `tab setup` with me in simple language. Ask me before any online AI may receive text from my book.
+> Please set up Translate Any Book for me. Read `docs/AI_RUNBOOK.md` first, then run `tab doctor` and help me
+> with `tab setup` in simple words. Ask me before allowing any online AI to receive text from my book.
 
-> I want to translate this book into Indonesian: `C:\Books\my-book.pdf`. Read `docs/AI_RUNBOOK.md`, run
-> `tab plan`, show me the estimate, then do a small test with `--limit 3` and show me the result before
-> translating everything.
+> I want to translate my book into Indonesian. It is in the `books` folder: `My Book.pdf`. Read
+> `docs/AI_RUNBOOK.md`, run `tab plan`, explain the estimate, then do a small test with `--limit 3` and show me
+> the result before translating everything.
 
 > My translation stopped and asks for a decision. Read `docs/AI_RUNBOOK.md`, run `tab status` and `tab review`,
 > and explain each problem to me in simple words. Do not approve anything for me.
 
-> Export my finished book as Word and PDF, one file per chapter, then run `tab coverage` and tell me the result.
+> Export my finished book as Word and PDF, one file per chapter, run `tab coverage`, tell me the result and open
+> the folder with `tab open`.
 
-## Good to know
+## Words used in this guide
 
-- **Your book stays yours.** TAB keeps everything in its own folder and has no telemetry. Book text goes only to
-  the AI tools you chose, and to online ones only after you agreed.
-- **Free online models** may store what is sent to them. For private or copyrighted books prefer your own
-  account or a model on your computer (`tab config preset local`).
-- **Nothing is half-done in secret.** A book is exported as *reviewed* only when every piece passed; otherwise
-  you must ask for a draft (`--allow-unverified`) and the unverified parts are clearly marked.
-- These screenshots can be re-made from a real run with `python scripts/capture_guide_screens.py --settings
-  <your settings.yaml>`.
+| Word | Meaning |
+|---|---|
+| **AI tool** | A program such as Codex or Claude Code that lets TAB use an AI model with your account. |
+| **Terminal** | A window where you type commands. |
+| **Piece** | TAB translates a book in small pieces, so that each one can be checked carefully. |
+| **Verified** | A piece that passed the automatic checks and the AI checker. |
+| **Export** | Writing the translated book as files you can open (Word, PDF…). |
+| **Online / local** | Online AI runs at a company's servers (your text is sent there). Local AI (Ollama) runs on your own computer. |
+| **Job** | One book being translated into one language. `tab status` shows its name, such as `job-1a2b3c4d5e`. |
+
+---
+
+*These pictures are real captures of TAB translating the small example book in `examples/synthetic`. They can
+be re-made with `python scripts/capture_guide_screens.py --settings <settings.yaml>`.*

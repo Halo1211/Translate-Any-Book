@@ -625,7 +625,10 @@ def detect_installed() -> list[dict]:
         found.append({"kind": "ollama", "label": "Ollama", "installed": True, "path": "http://127.0.0.1:11434",
                       "status": "verified"})
     except ProviderError:
-        found.append({"kind": "ollama", "label": "Ollama", "installed": False, "path": None, "status": "verified"})
+        exe = shutil.which("ollama")   # installed but its background service is not running
+        found.append({"kind": "ollama", "label": "Ollama", "installed": False, "path": exe, "status": "verified",
+                      **({"hint": "installed but not running - open the Ollama app (or run: ollama serve)"}
+                         if exe else {})})
     for preset in ("lm_studio",):
         url = OPENAI_PRESETS[preset][0]
         try:

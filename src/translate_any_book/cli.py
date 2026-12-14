@@ -68,10 +68,19 @@ def cmd_doctor(args):
     print(f"Hardware : {hw['cpu_cores']} CPU cores, RAM {hw['ram_total_gb']} GB, "
           f"GPU {', '.join(g['name'] + ' ' + str(g.get('vram_gb')) + ' GB' for g in hw['gpus']) or 'none detected'}")
     print(f"Suggested profile: {hw['suggested_profile']}  ({hw['why']})")
-    print("AI tools found on this computer:")
-    for h in rep["harnesses"]:
-        mark = "OK " if h["installed"] else " - "
-        print(f"  [{mark}] {h['label']:<28} {h['status']:<12} {h.get('path') or ''}")
+    print("AI tools on this computer:")
+    support = {"verified": "tested with TAB", "untested": "may work, not tested with TAB yet",
+               "experimental": "experimental"}
+    found = [h for h in rep["harnesses"] if h["installed"]]
+    for h in sorted(rep["harnesses"], key=lambda h: not h["installed"]):
+        state = "found    " if h["installed"] else ("not running" if h.get("hint") else "not found")
+        print(f"  [{'OK ' if h['installed'] else ' - '}] {h['label']:<28} {state:<11}  "
+              f"({support.get(h['status'], h['status'])})")
+        if h.get("hint"):
+            print(f"        ! {h['hint']}")
+    if not found:
+        print("  No AI tool was found. Install one first: see docs/GETTING_STARTED.md, step 1.")
+    print("  (Program locations: tab --json doctor)")
     for p in rep["settings_problems"]:
         print(f"  ! {p}")
     return EXIT_OK if not rep["settings_problems"] else EXIT_CONFIG
@@ -223,12 +232,34 @@ def _positive_int(text: str) -> int:
     return v
 
 
+def _books_folders(s) -> list[Path]:
+    """Where a book may be given by its name only: the 'books' folder next to the settings file, and in the current
+    folder."""
+    out = []
+    for base in ((s.path.parent if getattr(s, "path", None) else None), Path.cwd()):
+        if base is not None and (base / "books") not in out:
+            out.append(base / "books")
+    return out
+
+
+def _find_book(name: str, s) -> Path:
+    p = Path(name)
+    if p.is_file():
+        return p
+    if not p.is_absolute():
+        for folder in _books_folders(s):
+            if (folder / p).is_file():
+                return folder / p
+    folders = " or ".join(str(f) for f in _books_folders(s))
+    raise SystemExit(f"Book file not found: {name}\nPut the book in {folders} and type only its name, or give the "
+                     "full path in quotes, for example: tab plan \"local-home\\Downloads\\My Book.pdf\"")
+
+
 def _prepare(args, s):
     from .pipeline import estimate, plan_chunks
     from .prepare import prepare_document
-    book = Path(args.book)
-    if not book.is_file():
-        raise SystemExit(f"Book file not found: {book}\nCheck the path; put it in quotes if it contains spaces.")
+    book = _find_book(args.book, s)
+    args.book = str(book)
     try:
         doc = prepare_document(args.book, s.data.get("extraction", {}))
     except (ValueError, OSError) as e:
@@ -256,14 +287,23 @@ def cmd_plan(args):
            "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"]}
     if args.json:
         return out(args, rep) or EXIT_OK
-    print(f"Book     : {doc.title} ({doc.format}), {len(doc.chapters)} chapters, {len(doc.blocks)} text blocks")
-    print(f"Plan     : {est['chunks']} chunks, ~{est['approx_source_tokens']:,} source tokens")
-    print(f"AI calls : low {est['ai_calls']['low']} / base {est['ai_calls']['base']} / high {est['ai_calls']['high']}")
-    print(f"Profile  : {rep['profile']} - {rep['workers']} parallel worker(s), {rep['reviewers']} reviewer(s)")
+    words = sum(len(b.text.split()) for b in doc.blocks)
+    calls = est["ai_calls"]
+    print(f"Book        : {doc.title} ({doc.format.upper()})")
+    print(f"Size        : {len(doc.chapters)} chapter(s), {len(doc.blocks):,} paragraphs, about {words:,} words")
+    print(f"Work        : {est['chunks']} piece(s); each is translated, then checked "
+          f"{rep['reviewers']} time(s) by AI")
+    print(f"AI requests : about {calls['base']:,} (at least {calls['low']:,}, at most about {calls['high']:,} if many "
+          "parts need repairs)")
+    print(f"Speed       : {rep['profile']} - {rep['workers']} piece(s) at the same time")
+    if doc.warnings:
+        print("Notes:")
     for w in doc.warnings[:10]:
         print(f"  ! {w}")
-    print(f"\n{est['note']}")
-    print("No AI was called to make this plan.")
+    if len(doc.warnings) > 10:
+        print(f"  ... and {len(doc.warnings) - 10} more (tab --json plan <book>)")
+    print("\nNo AI was used for this plan, and nothing was sent anywhere.")
+    print("Next: try a small real test first:  tab start <book> --limit 3   then  tab status")
     return EXIT_OK
 
 
@@ -276,7 +316,13 @@ def cmd_start(args):
               file=sys.stderr)
         return EXIT_CONFIG
     db = _ledger(s)
-    if args.book and Path(args.book).exists():
+    looks_like_file = bool(args.book) and Path(args.book).suffix.lower() in (
+        ".pdf", ".epub", ".docx", ".html", ".htm", ".md", ".markdown", ".txt")
+    is_book = bool(args.book) and (Path(args.book).is_file() or
+                                   any((f / args.book).is_file() for f in _books_folders(s)))
+    if looks_like_file and not is_book:
+        _find_book(args.book, s)          # explains where the book was looked for
+    if is_book:
         doc, chunks, est = _prepare(args, s)
         if args.redo or any(j["title"] == doc.title and j["format"] == doc.format and
                             j["source_sha256"] != doc.source_sha256 for j in db.jobs()):
@@ -486,6 +532,7 @@ def cmd_export(args):
                      "(see '00 - Layout report.md')")
     if r["status"] != "reviewed":
         lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
+    lines.append("Open this folder with: tab open")
     out(args, r, "\n".join(lines))
     return EXIT_OK
 
@@ -522,6 +569,35 @@ def _role_ai(s, role: str) -> dict | None:
         return None
     return {"provider": make(pid, pcfg), "model": model,
             "timeout": int(s.data.get("orchestration", {}).get("timeout_seconds") or 600)}
+
+
+def cmd_open(args):
+    """Open the folder with the translated book in the file manager (Explorer / Finder)."""
+    s = _settings(args)
+    db = _ledger(s)
+    target = s.workspace / "output"
+    try:
+        jid = _resolve_job(db, args.job)
+        done = [e for e in db.events(jid, limit=100000) if e["type"] == "exported"]
+        if done:
+            target = Path(done[-1]["data"]["path"])
+    except SystemExit:
+        pass
+    if args.what == "books":
+        target = _books_folders(s)[0]
+        target.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        print("Nothing has been exported yet. Translate a book (tab start <book>) and run: tab export", file=sys.stderr)
+        return EXIT_ERR
+    print(f"Opening {target}")
+    if not getattr(args, "print_only", False):
+        if os.name == "nt":
+            os.startfile(str(target))  # noqa: S606 - opens a folder in Explorer
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(target)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return EXIT_OK
 
 
 def cmd_coverage(args):
@@ -657,9 +733,14 @@ def build_parser():
     sp.add_argument("--note")
     sp.set_defaults(fn=cmd_approve)
     sp = sub.add_parser("retry", help="send blocked chunk(s) back for another repair round")
-    sp.add_argument("job")
+    sp.add_argument("job", nargs="?", help="default: the most recent job")
     sp.add_argument("chunk", nargs="?")
     sp.set_defaults(fn=cmd_retry)
+    sp = sub.add_parser("open", help="open the folder with your translated book (or: tab open books)")
+    sp.add_argument("what", nargs="?", choices=["result", "books"], default="result")
+    sp.add_argument("--job")
+    sp.add_argument("--print-only", action="store_true", help=argparse.SUPPRESS)
+    sp.set_defaults(fn=cmd_open)
     sp = sub.add_parser("export", help="write the translated book: Obsidian, Markdown, Word (docx), PDF, EPUB, HTML, TXT")
     sp.add_argument("job", nargs="?")
     sp.add_argument("--out")

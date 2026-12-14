@@ -146,17 +146,25 @@ PRESETS = {
 }
 
 
+ALL_PRESETS = (*PRESETS, "local", "medical")
+
+
 def apply_preset(path, name, detected: list[dict] | None = None):
     name = name.lower()
-    if name not in {*PRESETS, "local", "medical"}:
-        return [f"Unknown preset '{name}'. Choose free, cheap, quality, local or medical."]
+    if name not in ALL_PRESETS:
+        return [f"Unknown preset '{name}'. Choose {', '.join(ALL_PRESETS[:-1])} or {ALL_PRESETS[-1]}."]
     data = _read(path)
     detected = detected or []
     installed = {item.get("kind") for item in detected if item.get("installed")}
     if name == "local":
         models = [model for item in detected if item.get("kind") == "ollama" for model in item.get("models", [])]
         model = models[0] if models else "qwen3:8b"
-        data["roles"].update({"translator": {"route": f"ollama:{model}", "fallbacks": []}, "reviewer_1": {"route": f"ollama:{model}", "fallbacks": []}})
+        data["roles"].update({"translator": {"route": f"ollama:{model}", "fallbacks": []},
+                              "reviewer_1": {"route": f"ollama:{model}", "fallbacks": []}})
+        # 'everything on this computer': no other role may still point to an online tool
+        for role in ("reviewer_2", "judge", "vision", "layout"):
+            if role in data["roles"]:
+                data["roles"][role] = {"route": None, "fallbacks": []}
         data["providers"].setdefault("ollama", {}).update({"kind": "ollama", "enabled": True, "endpoint": "http://127.0.0.1:11434"})
         data["privacy"]["cloud_document_transfer"] = False
         data["translation"]["profile"] = "local_gpu"

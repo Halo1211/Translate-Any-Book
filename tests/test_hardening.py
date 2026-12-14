@@ -267,3 +267,29 @@ def test_global_options_work_after_the_command(tmp_path, monkeypatch, capsys):
     assert cli.main(["status", "--settings", str(tmp_path / "s.yaml"), "--no-banner", "--json"]) == 0
     json.loads(capsys.readouterr().out)
     assert cli._hoist_global_options(["config", "set", "a.b", "--", "--json"]) == ["config", "set", "a.b", "--", "--json"]
+
+
+def test_book_by_name_from_the_books_folder(tab, tmp_path, capsys):
+    """Non-technical users put the book in TAB's 'books' folder and type only its name."""
+    (tmp_path / "books").mkdir()
+    (tmp_path / "books" / "My Book.txt").write_text(TEXT, encoding="utf-8")
+    assert tab("plan", "My Book.txt") == 0
+    assert tab("start", "My Book.txt", "--yes") in (0, 3)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        tab("start", "Missing.pdf", "--yes")
+    assert "books" in str(e.value)                    # tells where to put it
+
+
+def test_tab_open_shows_the_result_folder(tab, tmp_path, capsys):
+    book = tmp_path / "g.txt"
+    book.write_text(TEXT, encoding="utf-8")
+    assert tab("open", "--print-only") == cli.EXIT_ERR              # nothing exported yet: clear message
+    tab("start", str(book), "--yes")
+    tab("export", "--allow-unverified")
+    capsys.readouterr()
+    assert tab("open", "--print-only") == 0
+    opened = capsys.readouterr().out.split("Opening ", 1)[1].strip()
+    assert Path(opened).is_dir() and (Path(opened) / "manifest.json").is_file()
+    assert tab("open", "books", "--print-only") == 0
+    assert (tmp_path / "books").is_dir()

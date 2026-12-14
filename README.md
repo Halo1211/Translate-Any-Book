@@ -1,77 +1,121 @@
-# Translate Any Book (TAB)
+<p align="center">
+  <img src="docs/images/logo.png" alt="Translate Any Book logo" width="150">
+</p>
 
-TAB translates whole books with AI tools you already use. It can translate into Indonesian by default or another language you choose. It keeps the book, work records, and exports in your local workspace.
+<h1 align="center">Translate Any Book</h1>
 
-## Why TAB checks translations
+<p align="center">
+  <b>Translate whole books with the AI you already have, and have every page checked.</b><br>
+  Any book · any language · Claude Code, Codex, OpenCode, Hermes Agent, Ollama and more
+</p>
 
-Each passage can be checked by two independent AI reviewers, alongside automatic checks for numbers, negation, and units. Unresolved passages block a normal export. You can inspect findings, retry a passage, or explicitly export a marked draft. Work is saved as it goes so you can resume it later. The web dashboard listens only on your own computer. TAB has no telemetry: it never reports anything about you or your books to anyone. API keys belong in environment variables; settings store only the variable names.
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
+  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange.svg">
+</p>
 
-## What TAB does with a book
+<p align="center">
+  <a href="docs/GETTING_STARTED.md"><b>Getting started (illustrated)</b></a> ·
+  <a href="docs/AI_TOOLS.md">Install an AI tool</a> ·
+  <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a> ·
+  <a href="docs/README.md">All documentation</a>
+</p>
 
-| Step | What happens |
-|---|---|
-| Read | PDF, EPUB, DOCX, HTML, Markdown and TXT. Two-column pages are read in the right order, sentences cut by columns or page breaks are joined, lists, boxes and symbol fonts are repaired. Scanned pages can be read by a vision model on your own computer (Ollama). |
-| Clean | Stamps printed on every page (for example "Downloaded from ...") are removed so they are not translated; every removed line is listed. |
-| Translate | In small pieces, by the AI you choose. Terms you want to keep and a glossary are respected. |
-| Check | Automatic checks for numbers, units, negation ("do not") and limits ("at least", "no more than") on every piece, plus one or two independent AI reviewers. Problems are repaired and checked again. |
-| Figures and tables | Pictures and tables are cut out of the book and placed next to the text they belong to, with their translated captions; pictures that sit inside table cells stay in their row. A crop team removes duplicates and junk and fixes cut-off crops (optionally with a vision AI). |
-| Layout | A layout team checks every note for broken lists, empty or doubled headings and similar problems and fixes what is safe without changing a single word. |
-| Prove | `tab coverage` proves that every sentence of the original was read and every piece was translated with the same numbers. |
-| Export | Obsidian, Markdown, Word, PDF, EPUB, HTML or TXT; one file or one per chapter; optionally bilingual. Several translated books on one subject can be merged with `tab merge`. |
+---
 
-## AI tools
+Translate Any Book (**TAB**) turns a PDF, EPUB, Word, HTML, Markdown or text file into a translated book in the
+language you choose (Indonesian by default). It does not need an AI of its own: it uses the AI tool you are already
+signed in to, translates the book piece by piece, has **every piece checked by a second AI**, repairs what is
+wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown or plain text.
 
-Status is taken from TAB's provider profiles. “Verified” means the adapter is marked verified in the code; “untested” means it has not been verified there.
+<p align="center">
+  <img src="docs/images/10-result-pdf.png" alt="A page of a translated PDF with a picture and its translated caption" width="45%">
+  &nbsp;
+  <img src="docs/images/06-dashboard.png" alt="The local progress page" width="45%">
+</p>
 
-| Tool or provider | Kind | Status |
-|---|---|---|
-| Claude Code | CLI | Verified |
-| OpenAI Codex CLI | CLI | Verified |
-| OpenCode | CLI | Verified |
-| Hermes Agent | CLI | Verified |
-| Gemini CLI | CLI | Untested |
-| Qwen Code | CLI | Untested |
-| Aider | CLI | Untested |
-| Goose | CLI | Untested |
-| Crush | CLI | Untested |
-| Cursor Agent CLI | CLI | Untested |
-| GitHub Copilot CLI | CLI | Untested |
-| Ollama | Local HTTP | Verified |
-| OpenAI-compatible services (including OpenAI, OpenRouter, LM Studio, vLLM, llama.cpp, LocalAI, DeepSeek, Mistral, Groq, Together, Fireworks, xAI, and OpenCode Go) | HTTP | Experimental |
-| Anthropic API | HTTP | Experimental |
-| Google Gemini API | HTTP | Experimental |
+## Why TAB
 
-Some listed services are online services. Review privacy and billing before sending a book to them.
-
-## Output formats
-
-TAB can export Obsidian notes, Markdown, DOCX, PDF, EPUB, HTML, and TXT. Choose one file for a book or separate files per chapter. Bilingual export places the original under each translated block.
-
-## Install
-
-Use the installer for your computer: `install.ps1` on Windows PowerShell, `install.bat` to start the Windows installer by double-clicking, or `install.sh` on Linux and macOS. The installers create a private Python environment in the project folder.
+- **Checked, not just translated.** Every piece passes automatic checks (numbers, units, "do not", "at least / at
+  most") and one or two independent AI reviewers. Problems are repaired and checked again; anything still unclear
+  is shown to you instead of being guessed.
+- **Nothing silently lost.** `tab coverage` proves that every sentence of the original was read and translated
+  with the same numbers.
+- **The book keeps its shape.** Two-column pages, broken sentences, lists, boxes, tables and pictures are repaired;
+  pictures stay next to their text with translated captions; stamps printed on every page are removed.
+- **Your AI, your choice.** Claude Code, Codex, OpenCode, Hermes Agent, Ollama (fully on your computer), or any
+  OpenAI-compatible, Anthropic or Gemini API.
+- **Private by default.** No telemetry. Book text goes only to the AI tools you choose, and to online ones only
+  after you explicitly allow it. API keys are never stored by TAB.
+- **Made for long books.** Work is saved continuously: stop at any time and continue later, even after a crash.
+- **Made for everyone.** A guided setup, plain-language messages, and an illustrated guide that starts from zero.
 
 ## Quick start
 
-1. Install TAB with the matching installer above.
-2. Open a terminal in the TAB folder and run `tab doctor` to check the setup.
-3. Run `tab setup` and choose the tools, models, and target language with care.
-4. Run `tab plan "path/to/your-book.pdf"` to inspect the book and estimate work. Planning does not call AI.
-5. Try a small real run with `tab start "path/to/your-book.pdf" --limit 3` (or one chapter: `--chapters 2`), then check `tab status` and `tab review`.
-6. Write the result in the formats you want, for example `tab export --format obsidian,docx,pdf --split chapter`, and run `tab coverage` to confirm nothing was lost.
+1. **Install an AI tool** and sign in once, for example Codex (ChatGPT Plus) or Claude Code (Claude Pro):
+   [AI_TOOLS.md](docs/AI_TOOLS.md).
+2. **Install TAB:** download this repository (**Code → Download ZIP**), unpack it and double-click
+   **`install.bat`** (🍎🐧 `sh install.sh`). Details: [INSTALL.md](docs/INSTALL.md).
+3. **Open the TAB window** (double-click **`Open-TAB.cmd`**; 🍎🐧 use `./tab`) and type:
 
-On Windows, use `tab` in the project folder as shown by the installer; on Linux or macOS, use `./tab` from that folder if it is not on your PATH. For the illustrated guide, see [Getting Started](docs/GETTING_STARTED.md).
+```
+tab setup                          # choose your AI and the language
+tab plan "My Book.pdf"             # free estimate, no AI used (put the book in the books folder)
+tab start "My Book.pdf" --limit 3  # small real test
+tab start "My Book.pdf"            # the whole book (stop and continue any time with: tab resume)
+tab export --format docx,pdf       # write the result
+tab open                           # open the folder with your translated book
+```
 
-## Ask your AI to do it
+New to all of this? Follow the **[illustrated guide](docs/GETTING_STARTED.md)**: it explains every step from
+installing an AI tool to opening your translated book, with real pictures.
 
-Copy a prompt below into the AI assistant you use. Keep your book private unless you understand where its text will be sent.
+**Or let your AI do it:** open your AI assistant in the TAB folder and say *"Read docs/AI_RUNBOOK.md and help me
+translate my book with Translate Any Book. Ask me before sending any of its text online."*
 
-> Help me install Translate Any Book on this computer. Read `docs/AI_RUNBOOK.md` first, then guide me through `tab doctor` and `tab setup` in plain language. Ask before allowing any online model to receive my book.
+## Supported AI tools
 
-> Help me translate this book into [language]. Read `docs/AI_RUNBOOK.md`, inspect the book, run `tab plan`, and show me the estimate. Ask before starting the small test or sending book text to an online provider.
+| Tool | How TAB uses it | Status |
+|---|---|---|
+| Claude Code | your Claude subscription | ✅ tested |
+| OpenAI Codex CLI | your ChatGPT subscription | ✅ tested |
+| OpenCode | free and paid models | ✅ tested |
+| Hermes Agent (Nous Research) | your own provider keys | ✅ tested |
+| Ollama | models on your own computer (nothing leaves it) | ✅ tested |
+| Gemini CLI, Qwen Code, Aider, Goose, Crush, Cursor Agent CLI, GitHub Copilot CLI | their own accounts | adapters included, not tested yet |
+| OpenAI-compatible APIs (OpenAI, OpenRouter, DeepSeek, Mistral, Groq, Together, Fireworks, xAI, LM Studio, vLLM, llama.cpp…), Anthropic API, Gemini API | API key in an environment variable | experimental |
 
-> Help me understand the findings for my TAB job. Read `docs/AI_RUNBOOK.md`, run `tab status` and `tab review`, explain each finding simply, and ask me what to do. Do not approve findings for me.
+Different tools can have different jobs: for example Codex translates, Claude Code checks, and a third model
+decides disagreements. See [MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
+
+## Input and output
+
+| Reads | Writes |
+|---|---|
+| PDF (incl. two-column layouts), EPUB, DOCX, HTML, Markdown, TXT; scanned pages with an optional local vision model | Word (DOCX), PDF, EPUB, HTML, Obsidian vault, Markdown, TXT; one file or one per chapter; optionally bilingual |
+
+## Documentation
+
+| | |
+|---|---|
+| [Getting started](docs/GETTING_STARTED.md) | illustrated, step by step, for complete beginners |
+| [Installing AI tools](docs/AI_TOOLS.md) | Codex, Claude Code, OpenCode, Hermes Agent, Ollama: install and sign in |
+| [Installing TAB](docs/INSTALL.md) | requirements, installer options, updating, uninstalling |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | every common message and what to do |
+| [Settings reference](docs/SETTINGS.md) | all settings with explanations (generated from the program) |
+| [Choosing models](docs/MODEL_ROUTING.md) | which AI does which job; presets |
+| [AI runbook](docs/AI_RUNBOOK.md) | instructions for AI assistants that operate TAB for a user |
+| [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) | |
+
+## Status
+
+TAB is an **alpha** release. It has been used on real books, with automated tests covering every module
+(`python -m pytest`), but expect rough edges and please report them. Always read important translations (medical,
+legal, technical) before relying on them: the checks reduce mistakes, they do not replace an expert reader.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE). Translate only books you have the right to use. TAB does not change who owns a book or its
+translation.
