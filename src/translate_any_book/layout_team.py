@@ -367,7 +367,8 @@ _FIXERS = {
     "LAY004": _fix_lay004,
     "LAY007": _fix_lay007,
 }
-_FIX_ORDER = ("LAY001", "LAY002", "LAY003", "LAY004", "LAY007")
+# LAY003 (repeated words) is report-only: layout may change how text looks, never delete words.
+_FIX_ORDER = ("LAY001", "LAY002", "LAY004", "LAY007")
 
 
 def fix_markdown(md: str) -> tuple[str, list[str]]:
@@ -391,7 +392,7 @@ def fix_markdown(md: str) -> tuple[str, list[str]]:
     extra = after - before
     lost = before - after
     assert not extra, f"layout fix added words: {dict(extra)}"
-    assert lost == removed, f"layout fix changed unexpected words: lost={dict(lost)} tracked={dict(removed)}"
+    assert not lost and not removed, f"layout fix removed words: {dict(lost or removed)}"
     return text, applied
 
 
@@ -423,15 +424,7 @@ def _word_guard(old: str, new: str) -> bool:
     at the start of the next paragraph, a malfunctioning model, a prompt
     injection - is rejected, because an accepted answer is written to the vault.
     """
-    a, b = _words(old), _words(new)
-    if a == b:
-        return True
-    if b - a:
-        return False
-    allowed = _fix_lay003(old)[1]
-    if not allowed:
-        return False
-    return a - b == allowed
+    return _words(old) == _words(new)
 
 
 def _protected_lines(md: str) -> list[str]:

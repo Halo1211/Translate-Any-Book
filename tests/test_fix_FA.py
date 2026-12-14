@@ -598,3 +598,40 @@ def test_finding_43_obsidian_code_block_uses_the_translation(tmp_path, db):
     both = export_job(db, jid, tmp_path / "both", bilingual=True, layout_fix=False, highlight=False)
     both_note = (Path(both["path"]) / "001.md").read_text(encoding="utf-8")
     assert "KODE-TERJEMAHAN" in both_note and "ORIGINAL-CODE" in both_note
+
+
+# ---------------------------------------------------------------------------------------- export text guard
+def _guard_job(tmp_path, db):
+    settings = engine_settings(tmp_path)
+    job_id, _ = make_job(db, settings, [Block("b1", 1, "paragraph", "Abses otak akibat infeksi berat.", None)])
+    Engine(settings, db).run(job_id)
+    return job_id
+
+
+def test_text_guard_restores_a_note_that_a_polishing_step_shortened(tmp_path, db, monkeypatch):
+    job_id = _guard_job(tmp_path, db)
+
+    def bad_layout(vault, ai=None):            # a buggy (or future) layout step that deletes words
+        for note in Path(vault).glob("[0-9][0-9][0-9]*.md"):
+            note.write_text(note.read_text(encoding="utf-8").replace("infeksi", ""), encoding="utf-8")
+        return {"totals": {}}
+    monkeypatch.setattr("translate_any_book.layout_team.run_layout_team", bad_layout)
+    res = export_job(db, job_id, tmp_path / "out", layout_fix=True, highlight=False)
+    notes = list(Path(res["path"]).glob("[0-9][0-9][0-9]*.md"))
+    assert notes and all("infeksi" in n.read_text(encoding="utf-8") for n in notes)
+    assert res["manifest"]["text_guard"]["restored_notes"]
+    assert res["manifest"]["text_guard"]["missing_words"] == 0
+
+
+def test_text_guard_counts_translated_words_missing_from_the_notes(tmp_path, db, monkeypatch):
+    job_id = _guard_job(tmp_path, db)
+    real = pipeline.atomic_write_text
+
+    def lossy_write(path, text):               # the note writer itself drops a word
+        if re.match(r"\d{3}", Path(path).name):
+            text = text.replace("berat", "")
+        return real(path, text)
+    monkeypatch.setattr(pipeline, "atomic_write_text", lossy_write)
+    res = export_job(db, job_id, tmp_path / "out", layout_fix=False, highlight=False)
+    guard = res["manifest"]["text_guard"]
+    assert guard["missing_words"] >= 1 and "berat" in guard["missing_examples"]

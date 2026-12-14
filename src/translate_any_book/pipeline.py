@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from collections import Counter
 import os
 from glob import escape as glob_escape
 import shutil
@@ -514,6 +515,11 @@ def split_caption(text: str) -> tuple[str, list[str]]:
     return (head, items) if items else (text, [])
 
 
+def _word_counts(text: str) -> Counter:
+    """Words (letters/digits, any script), lower-cased; Markdown marks such as == ** [[ ]] are ignored."""
+    return Counter(w.lower() for w in re.findall(r"[^\W_]+", text or ""))
+
+
 def drop_duplicate_title_headings(chapters) -> None:
     """Every exporter prints the chapter title itself; an identical first heading would appear twice."""
     for ch in chapters:
@@ -745,6 +751,10 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         manifest["formats"] = {f: [str(p.relative_to(staging)) for p in written if p.suffix.lstrip(".") in
                                    (f, "md" if f == "markdown" else f)] for f in extra}
     atomic_write_json(staging / "manifest.json", manifest)
+    # Text guard: polishing steps below (highlight, layout fixes, optional AI layout/visual fixers) may change how a
+    # note looks, never which words it contains. A note that lost any word is restored to its unpolished version.
+    notes = sorted(staging.glob("[0-9][0-9][0-9]*.md"))
+    unpolished = {n: n.read_text(encoding="utf-8") for n in notes}
     if highlight:
         from .checks import _pack
         from .enrich import emphasize
@@ -767,6 +777,21 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - an optional check must never lose the export
             ledger.event(job_id, "visual_check_failed", error=str(e)[:300])
+    restored = []
+    for n, text in unpolished.items():
+        if n.exists() and _word_counts(text) - _word_counts(n.read_text(encoding="utf-8")):
+            atomic_write_text(n, text)
+            restored.append(n.name)
+    # Final check: every word of every exported translation must be in the notes.
+    exported = {b["id"] for c in chunks for b in c["blocks"]}
+    expected = sum((_word_counts(book_tr.get(bid) or "") for bid in exported), Counter())
+    present = sum((_word_counts(n.read_text(encoding="utf-8")) for n in notes if n.exists()), Counter())
+    missing = expected - present
+    manifest["text_guard"] = {"restored_notes": restored, "missing_words": sum(missing.values()),
+                              "missing_examples": sorted(missing)[:20]}
+    atomic_write_json(staging / "manifest.json", manifest)
+    if restored or missing:
+        ledger.event(job_id, "text_guard", restored=restored, missing_words=sum(missing.values()))
     backup = None
     if final.exists():   # only now, when the new export is complete: keep exactly one previous version
         for old_backup in out_root.glob(f".previous-{glob_escape(slug)}-*"):

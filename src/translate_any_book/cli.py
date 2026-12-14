@@ -655,6 +655,15 @@ def cmd_export(args):
     if lay:
         lines.append(f"  layout   : {lay.get('changed', 0)} note(s) tidied, {lay.get('remaining', 0)} finding(s) left "
                      "(see '00 - Layout report.md')")
+    tg = m.get("text_guard") or {}
+    if tg.get("restored_notes"):
+        lines.append(f"  text check: {len(tg['restored_notes'])} note(s) kept without layout tidying, because tidying "
+                     "would have removed words")
+    if tg.get("missing_words"):
+        lines.append(f"  ! text check: {tg['missing_words']} translated word(s) are missing from the notes "
+                     f"(for example: {', '.join(tg['missing_examples'][:5])}). Please report this.")
+    elif tg:
+        lines.append("  text check: every translated word is in the notes")
     if r["status"] != "reviewed":
         lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
     lines.append("Open this folder with: tab open")

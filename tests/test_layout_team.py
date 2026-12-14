@@ -139,12 +139,11 @@ def test_lay003_fix_leaves_heading_prefix_in_prose():
     assert "LAY003" in ids(md)
 
 
-def test_lay003_fix_same_line_duplicate():
+def test_lay003_same_line_duplicate_is_reported_not_deleted():
     md = "Abses otak Abses otak akibat infeksi.\n"
     fixed, applied = lt.fix_markdown(md)
-    assert "LAY003" in applied
-    assert fixed == "Abses otak akibat infeksi.\n"
-    assert words(fixed) == words(md) - Counter({"abses": 1, "otak": 1})
+    assert "LAY003" not in applied and fixed == md
+    assert "LAY003" in ids(md)
 
 
 def test_clean_note_needs_no_fix():
@@ -174,11 +173,11 @@ def test_ai_rejects_removal_of_a_heading_prefix():
     assert lt.ai_fix(chunk, StubProvider([answer]), "m", 10) == chunk
 
 
-def test_ai_accepts_removal_of_a_same_line_duplicate():
+def test_ai_rejects_removal_even_of_a_same_line_duplicate():
     # The repeated phrase is inside one line: that is structural evidence.
     chunk = "Abses otak Abses otak akibat infeksi."
     answer = "Abses otak akibat infeksi."
-    assert lt.ai_fix(chunk, StubProvider([answer]), "m", 10) == answer
+    assert lt.ai_fix(chunk, StubProvider([answer]), "m", 10) == chunk   # layout never deletes words
 
 
 def test_ai_rejects_touching_a_protected_line():

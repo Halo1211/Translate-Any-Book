@@ -325,8 +325,8 @@ def test_54_heading_prefix_in_prose_is_not_deleted():
     # A phrase repeated inside one line is structural evidence and is still fixed.
     md2 = "Abses otak Abses otak akibat infeksi.\n"
     fixed2, applied2 = layout_team.fix_markdown(md2)
-    assert fixed2 == "Abses otak akibat infeksi.\n"
-    assert "LAY003" in applied2
+    assert fixed2 == "Abses otak Abses otak akibat infeksi.\n"   # layout never deletes words; only reported
+    assert "LAY003" not in applied2
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +353,7 @@ def test_55_ai_guard_rejects_unexplained_word_deletion():
 
     # A validated glued duplicate heading is still allowed to lose its repeat.
     duplicate = "Abses otak Abses otak akibat infeksi."
-    assert layout_team._word_guard(duplicate, "Abses otak akibat infeksi.") is True
+    assert layout_team._word_guard(duplicate, "Abses otak akibat infeksi.") is False   # no deletion, ever
 
 
 # --------------------------------------------------------------------------- #
