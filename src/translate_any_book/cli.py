@@ -65,11 +65,13 @@ def cmd_doctor(args):
     from .providers import detect_installed
     s = _settings(args)
     hardware = scan()
-    from .ocr_engines import inspect_engines
+    from .ocr_engines import inspect_engines, mineru_setup_commands
     ocr_engines = inspect_engines(hardware=hardware, config=s.data.get("extraction", {}))
+    mineru_commands = mineru_setup_commands()
     rep = {"version": __version__, "python": sys.version.split()[0], "settings": str(s.path) if s.path else None,
            "settings_problems": config.validate(s), "hardware": hardware, "harnesses": detect_installed(),
-           "ocr_engines": ocr_engines, "workspace": str(s.workspace)}
+           "ocr_engines": ocr_engines, "mineru_setup_commands": mineru_commands,
+           "workspace": str(s.workspace)}
     if args.json:
         return out(args, rep) or EXIT_OK
     print(f"Translate Any Book {__version__}  (Python {rep['python']})")
@@ -87,6 +89,10 @@ def cmd_doctor(args):
             "model status n/a" if info.get("model_present") is None else "model missing")
         print(f"  {engine:<9} {installed}; {model}; GPU {info.get('gpu_gb') or 0:g} GB")
     print(f"Recommended OCR: {ocr_engines['recommended']} ({ocr_engines['reason']})")
+    print("MinerU 4 local setup (download models before use):")
+    for command in mineru_commands:
+        print(f"  {command}")
+    print("  TAB disables MinerU telemetry automatically before each MinerU OCR run.")
     print("AI tools on this computer:")
     support = {"verified": "tested with TAB", "untested": "may work, not tested with TAB yet",
                "experimental": "experimental"}
