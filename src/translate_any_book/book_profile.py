@@ -26,7 +26,6 @@ import yaml
 from .safeio import atomic_write_text, safe_slug
 
 _LOCK = threading.RLock()
-MAX_TERMS = 80            # prompt budget: the most-used terms are kept
 SAMPLE_CHARS = 9000
 
 
@@ -53,23 +52,31 @@ def _clean_terms(items) -> dict[str, str]:
     out: dict[str, str] = {}
     if isinstance(items, dict):
         items = [{"source": k, "target": v} for k, v in items.items()]
+    elif items is None:
+        items = []
+    elif not isinstance(items, (list, tuple)):
+        raise ValueError("glossary must be an object or a list of source/target terms")
     for it in items or []:
         if not isinstance(it, dict):
             continue
         s, t = str(it.get("source") or "").strip(), str(it.get("target") or "").strip()
         if s and t and len(s) <= 80 and len(t) <= 80 and "\n" not in s + t:
             out[s] = t
-    return dict(list(out.items())[:MAX_TERMS])
+    return out
 
 
 def _clean_list(items) -> list[str]:
+    if items is None:
+        return []
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("this field must be a list")
     seen, out = set(), []
     for it in items or []:
         s = str(it or "").strip()
         if s and len(s) <= 80 and "\n" not in s and s.lower() not in seen:
             seen.add(s.lower())
             out.append(s)
-    return out[:MAX_TERMS]
+    return out
 
 
 PROFILE_HEADER = ("# Book analysis by TAB. Edit freely (field, style, glossary, keep_terms), then approve with:\n"
@@ -91,6 +98,7 @@ def approve_profile(workspace: Path, source_sha: str) -> dict:
     if not p:
         raise ValueError("this book has not been analysed yet: run tab analyze <book> first")
     p["status"] = "approved"
+    p["style"] = _clean_list(p.get("style"))[:6]
     p["glossary"] = _clean_terms(p.get("glossary"))
     p["keep_terms"] = _clean_list(p.get("keep_terms"))
     save_profile(workspace, source_sha, p)
@@ -140,16 +148,19 @@ def profile_from_answer(answer: dict, *, title: str, target: str, route: str) ->
     style = answer.get("style")
     if isinstance(style, str):
         style = [style]
-    return {
-        "status": "proposed",
-        "book": title,
-        "target_language": target,
-        "analysed_by": route,
-        "field": str(answer.get("field") or "").strip()[:300],
-        "style": _clean_list(style)[:6],
-        "glossary": _clean_terms(answer.get("glossary")),
-        "keep_terms": _clean_list(answer.get("keep_terms")),
-    }
+    try:
+        return {
+            "status": "proposed",
+            "book": title,
+            "target_language": target,
+            "analysed_by": route,
+            "field": str(answer.get("field") or "").strip()[:300],
+            "style": _clean_list(style)[:6],
+            "glossary": _clean_terms(answer.get("glossary")),
+            "keep_terms": _clean_list(answer.get("keep_terms")),
+        }
+    except ValueError as e:
+        raise ValueError(f"invalid analysis: {e}") from None
 
 
 # ------------------------------------------------------------------------------------------- lessons
@@ -167,7 +178,8 @@ def load_global(workspace: Path, target: str) -> dict[str, str]:
             if isinstance(k, str) and isinstance(v, str)}
 
 
-def record_lesson(workspace: Path, source_sha: str, source: str, target: str, *, chunk: str = "") -> bool:
+def record_lesson(workspace: Path, source_sha: str, source: str, target: str, *, chunk: str = "",
+                  target_language: str = "") -> bool:
     """Save (or count again) a learned term of this book. Returns True when it is new or changed."""
     terms = _clean_terms([{"source": source, "target": target}])
     if not terms:
@@ -179,8 +191,16 @@ def record_lesson(workspace: Path, source_sha: str, source: str, target: str, *,
         cur = data.setdefault("terms", {})
         old = cur.get(s) or {}
         changed = old.get("target") != t
+        if changed and old.get("confirmed") and target_language:
+            global_path = _global_path(workspace, target_language)
+            global_data = _read(global_path)
+            global_terms = global_data.get("terms") or {}
+            if global_terms.get(s) == old.get("target"):
+                del global_terms[s]
+                _write(global_path, global_data)
         cur[s] = {"target": t, "count": (0 if changed else int(old.get("count") or 0)) + 1,
-                  "confirmed": bool(old.get("confirmed")) and not changed, "last_seen": chunk}
+                  "confirmed": bool(old.get("confirmed")) and not changed, "last_seen": chunk,
+                  **({"target_language": target_language} if target_language else {})}
         _write(path, data, "# Terms TAB learned while translating this book (tab lessons).\n")
     return changed
 
@@ -226,22 +246,28 @@ def guidance(workspace: Path, source_sha: str, target: str, user_glossary: dict 
     approved = profile.get("status") == "approved"
     enforced: dict[str, str] = {}
     enforced.update(load_global(workspace, target))
-    book_lessons = {s: v.get("target") for s, v in load_lessons(workspace, source_sha).items()
-                    if isinstance(v, dict) and v.get("target")}
+    lessons = load_lessons(workspace, source_sha)
+    book_lessons = {s: v.get("target") for s, v in lessons.items()
+                    if isinstance(v, dict) and v.get("target")
+                    and (not v.get("target_language") or v.get("target_language") == target)}
     enforced.update({s: t for s, t in book_lessons.items()
-                     if (load_lessons(workspace, source_sha).get(s) or {}).get("confirmed")})
-    if approved:
+                     if (lessons.get(s) or {}).get("confirmed")})
+    # Older saved profiles predate target_language. Keep those usable, while
+    # always isolating profiles that explicitly belong to another language.
+    profile_matches_target = not profile.get("target_language") or profile.get("target_language") == target
+    if approved and profile_matches_target:
         enforced.update(_clean_terms(profile.get("glossary")))
     enforced.update(user_glossary or {})
     prompt = dict(book_lessons)
     prompt.update(enforced)
-    keep = _clean_list(list(user_keep or []) + (list(profile.get("keep_terms") or []) if approved else []))
+    keep = _clean_list(list(user_keep or []) +
+                       (list(profile.get("keep_terms") or []) if approved and profile_matches_target else []))
     notes = []
-    if approved:
+    if approved and profile_matches_target:
         if profile.get("field"):
             notes.append(f"Book: {profile['field']}")
         notes += [str(s) for s in profile.get("style") or []]
-    return {"enforced": enforced, "prompt": dict(list(prompt.items())[:MAX_TERMS]), "keep_terms": keep,
+    return {"enforced": enforced, "prompt": prompt, "keep_terms": keep,
             "notes": notes, "profile_status": profile.get("status") or "none"}
 
 
