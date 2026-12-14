@@ -157,11 +157,13 @@ def test_cross_check_accepts_structured_engine_output(tmp_path):
 
 
 def test_rapidocr_adapter_absent_returns_none(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rapidocr", None)
     monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", None)
     assert oq.rapidocr_engine() is None
 
 
 def test_rapidocr_adapter_reads_texts(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "rapidocr", None)
     module = types.ModuleType("rapidocr_onnxruntime")
 
     class FakeRapidOCR:
@@ -176,13 +178,25 @@ def test_rapidocr_adapter_reads_texts(tmp_path, monkeypatch):
     assert "Dose 5 mg" in text and "second line" in text
 
 
-def test_rapidocr_v3_adapter_prefers_latin_recognizer(monkeypatch):
+def test_rapidocr_v3_adapter_prefers_latin_recognizer(tmp_path, monkeypatch):
     rapidocr = types.ModuleType("rapidocr")
     rapidocr.__path__ = []
+    rapidocr.__file__ = str(tmp_path / "__init__.py")
+    models = tmp_path / "models"
+    models.mkdir()
+    required = {
+        "Det.model_path": "ch_PP-OCRv4_det_infer.onnx",
+        "Cls.model_path": "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+        "Rec.model_path": "en_PP-OCRv4_rec_infer.onnx",
+        "Rec.rec_keys_path": "en_dict.txt",
+    }
+    for filename in required.values():
+        (models / filename).touch()
     utils = types.ModuleType("rapidocr.utils")
     utils.__path__ = []
     typings = types.ModuleType("rapidocr.utils.typings")
     typings.LangRec = SimpleNamespace(EN="english-latin")
+    typings.OCRVersion = SimpleNamespace(PPOCRV4="v4")
     captured = {}
 
     class FakeRapidOCR:
@@ -201,7 +215,26 @@ def test_rapidocr_v3_adapter_prefers_latin_recognizer(monkeypatch):
 
     assert engine is not None
     assert engine.package == "rapidocr"
-    assert captured["params"] == {"Rec.lang_type": "english-latin"}
+    assert captured["params"] == {
+        **{key: str(models / filename) for key, filename in required.items()},
+        "Det.ocr_version": "v4",
+        "Cls.ocr_version": "v4",
+        "Rec.ocr_version": "v4",
+        "Rec.lang_type": "english-latin",
+    }
+
+
+def test_rapidocr_v3_falls_back_locally_without_starting_a_model_download(tmp_path, monkeypatch):
+    calls = []
+    v3 = SimpleNamespace(__file__=str(tmp_path / "__init__.py"), RapidOCR=lambda **_: calls.append("v3"))
+    legacy_engine = object()
+    legacy = SimpleNamespace(RapidOCR=lambda: legacy_engine)
+    monkeypatch.setitem(sys.modules, "rapidocr", v3)
+    monkeypatch.setitem(sys.modules, "rapidocr.utils.typings", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", legacy)
+
+    assert oq._rapidocr_instance() == (legacy_engine, "rapidocr_onnxruntime")
+    assert calls == []
 
 
 # --------------------------------------------------------------------------- patch_numbers

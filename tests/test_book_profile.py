@@ -80,6 +80,31 @@ def test_analyze_command_proposes_then_approves(tmp_path, capsys):
     assert "approved" in capsys.readouterr().out
 
 
+def test_analyze_uses_book_override_target_language(tmp_path):
+    write_cli_settings(tmp_path)
+    book = tmp_path / "book.txt"
+    book.write_text("Read the complete instructions before starting.", encoding="utf-8")
+    book.with_name("book.txt.tab.yaml").write_text(
+        "translation:\n  target_language: ja\n", encoding="utf-8")
+
+    assert run_tab(tmp_path, "analyze", str(book)) == 0
+    profile_path, = (tmp_path / "ws" / "books").glob("*/profile.yaml")
+    profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+    assert profile["target_language"] == "ja"
+
+
+def test_analyze_refuses_to_call_a_disabled_provider(tmp_path, capsys):
+    (tmp_path / "s.yaml").write_text(
+        "workspace: ./ws\nproviders: {fake: {kind: fake, enabled: false}}\n"
+        "roles: {translator: {route: 'fake:echo'}}\n", encoding="utf-8")
+    book = tmp_path / "book.txt"
+    book.write_text("Read the complete instructions before starting.", encoding="utf-8")
+
+    assert run_tab(tmp_path, "analyze", str(book)) == 2
+    assert "disabled" in capsys.readouterr().err
+    assert not (tmp_path / "ws" / "books").exists()
+
+
 def test_analyze_refuses_to_send_a_sample_online_without_permission(tmp_path, capsys):
     (tmp_path / "s.yaml").write_text(
         "workspace: ./ws\nproviders: {codex: {kind: codex, enabled: true}}\n"

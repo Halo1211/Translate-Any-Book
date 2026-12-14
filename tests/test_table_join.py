@@ -14,6 +14,32 @@ def _doc(*blocks):
     return Document("T", "t.pdf", "sha", "pdf", list(blocks), [], [])
 
 
+def test_preparation_preserves_repeated_space_separated_pdf_rows_as_a_table(tmp_path):
+    import pymupdf
+    from translate_any_book.prepare import prepare_document
+
+    path = tmp_path / "borderless.pdf"
+    rows = [("Supply", "Quantity", "Bin"),
+            ("Paper rolls", "12", "North"),
+            ("Ink bottles", "3", "South")]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 70), "Keep this separate paragraph.")
+        for index, row in enumerate(rows):
+            page.insert_text((50, 100 + index * 16), "      ".join(row), fontsize=10)
+        page.insert_text((50, 180), "Preserve this line too.")
+        pdf.save(path)
+
+    document = prepare_document(path, ocr=False)
+
+    tables = [block.text for block in document.blocks if block.kind == "table"]
+    assert tables == ["\n".join(" | ".join(row) for row in rows)]
+    prose = " ".join(block.text for block in document.blocks if block.kind != "table")
+    assert "Keep this separate paragraph." in prose
+    assert "Preserve this line too." in prose
+    assert all(cell not in prose for row in rows for cell in row)
+
+
 def test_continued_table_with_repeated_header_becomes_one_table():
     a = Block("c001-b0001", 1, "table", "Drug | Dose\nAmoxicillin | 500 mg\nIbuprofen | 400 mg", 3)
     b = Block("c001-b0002", 1, "table", "Drug | Dose\nParacetamol | 1 g\nAspirin | 100 mg", 4)

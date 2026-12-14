@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from .safeio import atomic_write_json
@@ -65,7 +66,7 @@ def candidates(doc, selected_chapters=None) -> dict[str, list[str]]:
 
 
 def _cache_key(by_id: dict, cut_id: str, candidate_ids: list[str]) -> str:
-    payload = [str(by_id.get(cut_id, "")), *(str(by_id.get(i, "")) for i in candidate_ids)]
+    payload = [(block_id, by_id[block_id]) for block_id in (cut_id, *candidate_ids)]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -132,7 +133,8 @@ def review_document(doc, reviewers, cache_path: str | Path, selected_chapters=No
         for key, (cut_id, candidate_ids) in todo.items():
             values = []
             for response in results:
-                value = (response.get("joins") or {}).get(key)
+                joins = response.get("joins")
+                value = joins.get(key) if isinstance(joins, dict) else None
                 values.append(value if value in candidate_ids else None)
             accepted = values[0] is not None and values[0] == values[1] and \
                 not _INTRO.search(by_id[cut_id].strip())
@@ -142,25 +144,29 @@ def review_document(doc, reviewers, cache_path: str | Path, selected_chapters=No
                 choices[cut_id] = values[0]
         atomic_write_json(path, cache)
 
-    used = set()
     applied = []
     block_by_id = {str(_get(block, "id")): block for block in blocks}
+    incoming = Counter(choices.values())
+    links = {
+        cut_id: candidate_id
+        for cut_id, candidate_id in choices.items()
+        if incoming[candidate_id] == 1
+    }
+    targets = set(links.values())
     remove_ids = set()
-    for cut_id, candidate_id in choices.items():
-        if candidate_id in used or cut_id == candidate_id:
+    for root in links:
+        if root in targets:
             continue
-        left, right = block_by_id.get(cut_id), block_by_id.get(candidate_id)
-        if left is None or right is None:
-            continue
-        left_text = str(_get(left, "text", "")).rstrip()
-        right_text = str(_get(right, "text", "")).lstrip()
-        if not left_text or not right_text or _ENDS.search(left_text):
-            continue
-        _set_text(left, f"{left_text} {right_text}")
-        remove_ids.add(candidate_id)
-        used.add(candidate_id)
-        applied.append({"cut": cut_id, "continuation": candidate_id,
-                        "detail": "two independent reviewers agreed; all source words retained"})
+        cut_id = root
+        parts = [by_id[root].strip()]
+        while cut_id in links:
+            candidate_id = links[cut_id]
+            parts.append(by_id[candidate_id].strip())
+            remove_ids.add(candidate_id)
+            applied.append({"cut": cut_id, "continuation": candidate_id,
+                            "detail": "two independent reviewers agreed; all source words retained"})
+            cut_id = candidate_id
+        _set_text(block_by_id[root], " ".join(parts))
 
     if remove_ids:
         if isinstance(_get(doc, "blocks"), list):

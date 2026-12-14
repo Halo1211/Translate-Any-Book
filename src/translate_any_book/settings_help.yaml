@@ -331,6 +331,11 @@
   id: "Alamat web server AI, hanya untuk alat berbasis server (Ollama, LM Studio, OpenRouter...). Alamat yang diawali http://127.0.0.1 tetap di komputer Anda sendiri."
   example: "http://127.0.0.1:11434"
   default: "depends on the tool"
+"providers.<id>.think":
+  en: "Optional Ollama reasoning control. Set false when reasoning uses the output budget before the model returns its answer."
+  id: "Pengaturan penalaran opsional untuk Ollama. Tetapkan false jika penalaran menghabiskan batas keluaran sebelum model memberi jawaban."
+  example: "false"
+  default: "null (model default)"
 "providers.<id>.api_key_env":
   en: "The NAME of the environment variable that holds your API key (not the key itself). Keys are never stored in the settings file."
   id: "NAMA variabel lingkungan yang menyimpan API key Anda (bukan key-nya). Key tidak pernah disimpan di file pengaturan."

@@ -2,6 +2,15 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.0]
+
+- Read scanned pages locally with MinerU, DeepSeek-OCR-2 through Ollama, or RapidOCR. Fallback recovers unread pages and reports each engine used.
+- Preserve boxes, superscripts, captions, and table cells. Recover borderless tables with explicit column spacing and join verified page continuations.
+- Use `tab audit-book` and `tab coverage` to check the source, translation, and exported notes. Re-export preserves edited notes and creates reviewable candidates.
+- Use `tab upgrade` to reuse verified translations after extraction changes, `tab polish` to review language, and `tab corpus-run` to process groups of books.
+- Disable MinerU telemetry before startup. Verify that Ollama models run locally, and require local weights for DocLayout-YOLO and RapidOCR inference.
+- The synthetic PDF passed a local three-chunk translation, export, book audit, and 100% extraction and translation coverage. The GPU layout check returned eight regions.
+
 ## [0.1.0a1] - First alpha
 
 ### Added

@@ -5,6 +5,9 @@
 any language pair. Packs live in `langpacks/<lang>.yaml`; an unknown language
 falls back to `langpacks/generic.yaml` (language-independent checks only).
 
+The same checks run before export and contribute findings to `tab audit-book`. Table cells keep their structural
+context so dose and unit checks can distinguish quantities from prose.
+
 | # | Legacy check | New check | Improvement |
 |---|--------------|-----------|-------------|
 | 1 | empty draft -> "terjemahan kosong" | `critical` finding | structured finding `{severity, problem, fix}` |

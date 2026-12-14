@@ -176,7 +176,7 @@ many AI requests the translation will need. Lines starting with `!` are notes: h
 every page ("Downloaded from …") and removed it, so it is not translated.
 
 > Your book can also stay where it is: give its full path instead, for example
-> `tab plan "local-home\Downloads\My Book.pdf"`.
+> `tab plan "books/My Book.pdf"`.
 
 ## Step 7 — Let the lead AI study your book
 
@@ -282,6 +282,13 @@ This is a page of a real exported PDF. Pictures stay next to their text, with tr
 ![A page of the translated PDF with a picture and its caption](images/10-result-pdf.png)
 
 ## Step 11 — Check that nothing is missing
+
+If the plan reports a scanned page, follow the [local OCR setup](INSTALL.md#optional-local-ocr-and-layout-tools).
+Review pages marked as unreadable or uncertain, including any numbers flagged by the OCR cross-check.
+
+Run `tab audit-book` after export for a report on notes, figures, boxes, and source coverage. Use
+`tab upgrade` when revisiting a saved job with improved extraction. Use `tab polish` for language editing
+and `tab corpus-run` for a folder of books after enabling the matching options.
 
 ```
 tab coverage

@@ -1,5 +1,8 @@
 # Translate Any Book documentation
 
+[Local OCR and layout installation](INSTALL.md#optional-local-ocr-and-layout-tools) covers MinerU, Ollama,
+RapidOCR, and DocLayout-YOLO. [The end-to-end flow](architecture/END_TO_END_FLOWCHART.md) shows where each runs.
+
 ## For everyone
 
 | Read this | When |

@@ -12,9 +12,11 @@ from __future__ import annotations
 import argparse
 import html
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -35,6 +37,7 @@ def browser() -> str:
 def shoot(url: str, png: Path, width: int, height: int) -> None:
     png.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([browser(), "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                    "--disable-background-networking", "--disable-component-update", "--no-default-browser-check",
                     f"--window-size={width},{height}", f"--screenshot={png}", url],
                    check=True, capture_output=True, timeout=120)
 
@@ -67,10 +70,10 @@ def terminal_session(steps: list[tuple[str, str]], *, ps: str = TAB_PROMPT, titl
 
 def mask(text: str) -> str:
     """Never publish the capturing user's paths or account name."""
-    home = str(Path.home())
-    for variant in (home, home.replace("\\", "/")):
-        text = text.replace(variant, "local-home")
-    return text.replace(Path.home().name, "you")
+    for source, replacement in ((ROOT, "<project>"), (Path.home(), "<home>")):
+        for variant in (str(source), source.as_posix()):
+            text = re.sub(re.escape(variant), lambda _: replacement, text, flags=re.IGNORECASE)
+    return re.sub(r"\b" + re.escape(Path.home().name) + r"\b", "you", text, flags=re.IGNORECASE)
 
 
 def run_cmd(argv: list[str], cwd: Path | None = None, timeout: int = 900) -> str:
@@ -157,12 +160,11 @@ def run_tab(args: list[str], settings: str) -> str:
     p = subprocess.run([sys.executable, "-m", "translate_any_book.cli", "--settings", settings, *args],
                        capture_output=True, text=True, encoding="utf-8", env=env, cwd=Path(settings).resolve().parent,
                        timeout=600)
-    text = (p.stdout + p.stderr).replace(str(Path(settings).parent), "C:\\Books")
-    # never publish the capturing user's paths or account name
-    home = str(Path.home())
-    for variant in (home, home.replace("\\", "/"), Path.home().name):
-        text = text.replace(variant, "local-home" if variant != Path.home().name else "you")
-    return text
+    parent = Path(settings).resolve().parent
+    text = p.stdout + p.stderr
+    for variant in (str(parent), parent.as_posix()):
+        text = re.sub(re.escape(variant), "<demo>", text, flags=re.IGNORECASE)
+    return mask(text)
 
 
 def main() -> None:
@@ -172,8 +174,8 @@ def main() -> None:
     a = ap.parse_args()
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    tmp = out / "_html"
-    tmp.mkdir(exist_ok=True)
+    scratch = tempfile.TemporaryDirectory(prefix="tab-guide-")
+    tmp = Path(scratch.name)
     sys.path.insert(0, str(ROOT / "src"))
     from translate_any_book import __version__, banner
 
@@ -229,7 +231,6 @@ def main() -> None:
 
     # setup wizard, in a scratch folder so no real settings are touched: first without consent (the privacy
     # guard refuses), then with --allow-cloud
-    import tempfile
     base = ["setup", "--non-interactive", "--target", "id", "--translator", "codex:default",
             "--reviewer", "claude_code:default"]
     for name, extra in (("02b-privacy-guard", []), ("02-setup", ["--allow-cloud"])):
@@ -274,7 +275,7 @@ def main() -> None:
         if htmls:
             shoot(htmls[0].as_uri(), out / "11-result-html.png", 1000, 900)
             print("captured 11-result-html")
-    shutil.rmtree(tmp, ignore_errors=True)
+    scratch.cleanup()
 
 
 if __name__ == "__main__":

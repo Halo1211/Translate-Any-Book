@@ -109,6 +109,37 @@ def test_lesson_12_start_export_keeps_single_cell_multiline_pdf_table(tmp_path, 
         db.close()
 
 
+def test_lesson_24_start_and_export_keeps_paragraph_inside_epub_list_item(tmp_path):
+    from ebooklib import epub
+
+    settings = _settings(tmp_path)
+    body = "Keep this entire sentence in its own bullet."
+    chapter = epub.EpubHtml(title="Chapter", file_name="chapter.xhtml", lang="en")
+    chapter.content = f"<h1>Chapter</h1><ul><li><p>{body}</p></li></ul>"
+    book = epub.EpubBook()
+    book.set_identifier("nested-list-fixture")
+    book.set_title("Synthetic list")
+    book.set_language("en")
+    book.add_item(chapter)
+    book.add_item(epub.EpubNav())
+    book.add_item(epub.EpubNcx())
+    book.spine = [chapter]
+    source = tmp_path / "list.epub"
+    epub.write_epub(str(source), book)
+    common = ["--settings", str(settings.path)]
+
+    assert cli.main([*common, "start", str(source), "--yes"]) == cli.EXIT_OK
+    db = cli._ledger(settings)
+    try:
+        job_id = db.jobs()[0]["id"]
+    finally:
+        db.close()
+    assert cli.main([*common, "export", job_id]) == cli.EXIT_OK
+    text = next((settings.workspace / "output").glob("*/001.md")).read_text(encoding="utf-8")
+    assert text.splitlines().count(f"- [en] {body}") == 1
+    assert text.count(body) == 1
+
+
 def test_lesson_14_table_dose_cells_are_exempt_but_prose_cells_are_checked():
     from translate_any_book.checks import check_block
 

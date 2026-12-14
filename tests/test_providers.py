@@ -43,6 +43,36 @@ def test_loopback_detection():
     assert not providers.is_local_kind({"kind": "opencode"})
 
 
+def test_ollama_never_sends_a_prompt_to_a_cloud_model_behind_loopback(monkeypatch):
+    calls = []
+
+    def fake_http(url, payload, *args):
+        calls.append((url, payload))
+        return {"model_info": {}, "remote_model": "example:cloud"}
+
+    monkeypatch.setattr(providers, "_http_json", fake_http)
+    provider = providers.make("local", {"kind": "ollama"})
+    with pytest.raises(providers.ProviderError, match="runs locally"):
+        provider.run("custom-alias", "Synthetic document content", 5)
+    with pytest.raises(providers.ProviderError, match="cloud"):
+        provider.run("model:cloud", "Synthetic document content", 5)
+
+    assert calls == [("http://127.0.0.1:11434/api/show", {"model": "custom-alias"})]
+
+
+def test_ollama_can_return_structured_answers_without_using_the_budget_for_thinking(monkeypatch):
+    def fake_http(url, payload, *args):
+        if url.endswith("/api/show"):
+            return {"model_info": {}}
+        assert url.endswith("/api/chat")
+        assert payload["think"] is False and payload["format"] == "json"
+        return {"message": {"content": '{"answer": true}'}}
+
+    monkeypatch.setattr(providers, "_http_json", fake_http)
+    provider = providers.make("local", {"kind": "ollama", "think": False})
+    assert provider.run("local-model", "Synthetic document", 5).text == '{"answer": true}'
+
+
 def test_secret_keys_rejected_in_settings(tmp_path):
     from translate_any_book import config
     p = tmp_path / "settings.yaml"

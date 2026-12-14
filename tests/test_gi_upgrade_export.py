@@ -75,6 +75,86 @@ def test_tab_upgrade_keeps_stable_translation_and_queues_added_list_item(tmp_pat
     db.close()
 
 
+def test_tab_upgrade_reuses_verified_translation_after_reviewed_continuation(tmp_path, monkeypatch, capsys):
+    from copy import deepcopy
+    from translate_any_book.extraction import Block, Document
+
+    settings = _settings(tmp_path)
+    settings.data["extraction"]["repair_continuations"] = True
+    settings.path.write_text(yaml.safe_dump(settings.data), encoding="utf-8")
+    source = tmp_path / "synthetic.pdf"
+    source.write_bytes(b"synthetic fixture")
+    doc = Document("Synthetic", str(source), "b" * 64, "pdf", [
+        Block("cut", 1, "paragraph", "The careful review should preserve every detail from the", 1),
+        Block("tail", 1, "paragraph", "previously verified source.", 2),
+    ], [], ["Synthetic"])
+    db = cli._ledger(settings)
+    old_translation = {"cut": "Peninjauan harus mempertahankan semua detail dari",
+                       "tail": "sumber yang telah diperiksa."}
+    old_job = _complete_job(db, settings, doc, old_translation)
+    db.close()
+
+    def reviewer(prompt):
+        candidates = json.loads(prompt.split("\n", 1)[1])
+        return {"joins": {candidate["key"]: "tail" for candidate in candidates}}
+
+    monkeypatch.setattr(cli, "_continuation_reviewers", lambda _settings: (reviewer, reviewer))
+    monkeypatch.setattr("translate_any_book.prepare.prepare_document", lambda *args, **kwargs: deepcopy(doc))
+    code = cli.main(["--no-banner", "--json", "--settings", str(settings.path), "upgrade", old_job, "--yes"])
+    output = capsys.readouterr()
+
+    assert code == cli.EXIT_OK, output.err
+    report = json.loads(output.out)
+    assert report["continuation_repair"]["applied"][0]["continuation"] == "tail"
+    assert report["queued_blocks"] == 0
+    db = cli._ledger(settings)
+    try:
+        new_job = report["job"]
+        assert db.chunks(new_job)[0]["translation"] == {"cut": " ".join(old_translation.values())}
+        assert not any(task["role"] == "translator" for task in db.tasks(new_job))
+        assert db.chunks(old_job)[0]["translation"] == old_translation
+    finally:
+        db.close()
+
+
+def test_tab_upgrade_recovers_explicit_list_structure_from_verified_translation(tmp_path, monkeypatch, capsys):
+    from translate_any_book.extraction import Block, Document
+
+    settings = _settings(tmp_path)
+    source = tmp_path / "synthetic.pdf"
+    source.write_bytes(b"synthetic fixture")
+    old = Document("Synthetic", str(source), "b" * 64, "pdf", [
+        Block("list", 1, "paragraph", "• Keep all notes. • Check each page.", 1),
+    ], [], ["Synthetic"])
+    upgraded = Document("Synthetic", str(source), "b" * 64, "pdf", [
+        Block("list", 1, "list_item", "Keep all notes.", 1, 1),
+        Block("list-L2", 1, "list_item", "Check each page.", 1, 1),
+    ], [], ["Synthetic"])
+    original_translation = "- Simpan semua catatan.\n- Periksa setiap halaman."
+    db = cli._ledger(settings)
+    old_job = _complete_job(db, settings, old, {"list": original_translation})
+    db.close()
+    monkeypatch.setattr("translate_any_book.prepare.prepare_document", lambda *args, **kwargs: upgraded)
+
+    code = cli.main(["--no-banner", "--json", "--settings", str(settings.path), "upgrade", old_job, "--yes"])
+    output = capsys.readouterr()
+
+    assert code == cli.EXIT_OK, output.err
+    report = json.loads(output.out)
+    assert report["recovered_translated_lists"] == 1
+    assert report["queued_blocks"] == 0
+    db = cli._ledger(settings)
+    try:
+        job = report["job"]
+        assert db.chunks(job)[0]["translation"] == {
+            "list": "Simpan semua catatan.", "list-L2": "Periksa setiap halaman.",
+        }
+        assert not any(task["role"] == "translator" for task in db.tasks(job))
+        assert db.chunks(old_job)[0]["translation"] == {"list": original_translation}
+    finally:
+        db.close()
+
+
 def test_tab_upgrade_requires_approval_for_mass_old_block_changes(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TAB_NO_BANNER", "1")
     settings = _settings(tmp_path)
@@ -173,6 +253,14 @@ def test_export_reconciles_final_caption_correction_and_keeps_unproven_duplicate
     assert final_asset["anchor_block_id"] == "anchor-2"
     assert manifest["asset_retention"]["retained_flagged_assets"][0]["asset_id"] == "asset-1"
     db.close()
+
+
+def test_export_slug_survives_windows_device_names_and_truncation():
+    from translate_any_book.safeio import safe_slug
+
+    assert safe_slug("aux.txt") == "_aux.txt"
+    assert safe_slug("LPT¹.Notes") == "_LPT¹.Notes"
+    assert safe_slug("Volume . Chapter", limit=8) == "Volume"
 
 
 def test_export_preserves_user_edited_notes_and_untracked_files(tmp_path):

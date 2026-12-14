@@ -14,6 +14,7 @@ Security notes (this fixes a bug in the legacy scanner):
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import json
 import re
 import urllib.error
@@ -121,6 +122,8 @@ def ocr_pages(
     page never loses the others.
     """
     endpoint = _validate_endpoint(endpoint)
+    from .providers import require_local_ollama_model
+    require_local_ollama_model(endpoint, model, timeout)
     results: dict[int, dict] = {}
     doc = pymupdf.open(str(pdf_path))
     try:
@@ -285,12 +288,4 @@ def apply_ocr(doc: Document, results: dict[int, dict]) -> Document:
         warnings.append(f"page {page}: OCR text (verify)")
     warnings.extend(cleanup_notes)
 
-    return Document(
-        title=doc.title,
-        source_path=doc.source_path,
-        source_sha256=doc.source_sha256,
-        format=doc.format,
-        blocks=blocks,
-        warnings=warnings,
-        chapters=list(doc.chapters),
-    )
+    return replace(doc, blocks=blocks, warnings=warnings, chapters=list(doc.chapters))

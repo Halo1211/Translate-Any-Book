@@ -461,6 +461,17 @@ def _key(cfg: dict, required: bool) -> str | None:
     return val or None
 
 
+def require_local_ollama_model(endpoint: str, model: str, timeout: float) -> None:
+    """Confirm a loopback model is not an alias for a cloud model before sending document data."""
+    tag = model.rsplit(":", 1)[-1].casefold()
+    if tag == "cloud" or tag.endswith("-cloud"):
+        raise ProviderError("unavailable", "Ollama cloud models cannot be used as local models")
+    metadata = _http_json(endpoint.rstrip("/") + "/api/show", {"model": model}, {}, min(timeout, 10))
+    if (not isinstance(metadata, dict) or metadata.get("remote_host") or metadata.get("remote_model")
+            or not isinstance(metadata.get("model_info"), dict)):
+        raise ProviderError("unavailable", "Ollama did not verify that the selected model runs locally")
+
+
 class HttpProvider:
     def __init__(self, pid: str, cfg: dict):
         self.pid, self.cfg, self.kind = pid, cfg, cfg["kind"]
@@ -508,12 +519,16 @@ class HttpProvider:
         return []
 
     def run(self, model: str, prompt: str, timeout: int, images=None) -> Result:
+        if self.kind == "ollama" and _is_loopback(self.endpoint()):
+            require_local_ollama_model(self.endpoint(), model, timeout)
         imgs = [base64.b64encode(Path(x).read_bytes()).decode("ascii") for x in (images or [])]
         t0 = time.monotonic()
         max_out = int(self.cfg.get("max_output_tokens") or 8000)
         if self.kind == "ollama":
+            think = self.cfg.get("think")
             j = _http_json(self.endpoint() + "/api/chat",
                            {"model": model, "stream": False, "format": "json",
+                            **({"think": think} if isinstance(think, bool) else {}),
                             "options": {"temperature": 0, "num_ctx": int(self.cfg.get("num_ctx") or 16384),
                                         "num_predict": max_out},
                             "keep_alive": self.cfg.get("keep_alive", "5m"),

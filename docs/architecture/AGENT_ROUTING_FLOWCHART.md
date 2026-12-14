@@ -1,5 +1,8 @@
 # Which AI does which job
 
+Scanned pages follow their own local OCR route. Optional translation fallbacks still follow each role's settings
+and the book transfer policy. [Asset pipeline](ASSET_PIPELINE_FLOWCHART.md)
+
 Every AI job (a **role**) has a route `provider:model`, plus optional fallback routes. You choose them in
 `tab setup`, with a [preset](../MODEL_ROUTING.md), or with `tab config set roles.<role>.route ...`.
 

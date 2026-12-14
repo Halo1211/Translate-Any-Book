@@ -54,6 +54,7 @@ class Document:
     skipped_content: list[dict] | None = None
     superscript_count: int = 0
     extractor_version: str = EXTRACTOR_VERSION
+    explicit_pdf_table_ids: list[str] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -981,6 +982,48 @@ def _pdf_tables(page, repair_symbols: bool = True) -> tuple[list[tuple], list[st
     return out, reports
 
 
+def _spaced_pdf_tables(page, blocks_info, ruled_tables):
+    """Recognize consecutive, uniformly spaced rows with explicit multi-space column separators."""
+    rows = []
+    for _block_bbox, lines in blocks_info:
+        for bbox, spans in lines:
+            text = "".join(part for part, _size in spans).strip()
+            cells = re.split(r" {4,}", text)
+            rows.append((bbox, cells))
+    rows.sort(key=lambda row: (row[0][1], row[0][0]))
+
+    tables = []
+    group = []
+    page_words = None
+    for bbox, cells in [*rows, (None, [])]:
+        if group and (len(cells) != len(group[-1][1]) or
+                      abs(bbox[0] - group[-1][0][0]) > 2 or
+                      not 8 <= bbox[1] - group[-1][0][1] <= 32 or
+                      (len(group) > 1 and abs(
+                          (bbox[1] - group[-1][0][1]) - (group[-1][0][1] - group[-2][0][1])
+                      ) > 2)):
+            if len(group) >= 3:
+                bounds = fitz.Rect(group[0][0])
+                for row_bbox, _ in group[1:]:
+                    bounds |= fitz.Rect(row_bbox)
+                overlaps_table = any(bounds.intersects(fitz.Rect(other)) for other, _ in ruled_tables)
+                cuts_block = any(bounds.intersects(fitz.Rect(other)) and not _inside(other, tuple(bounds))
+                                 for other, _ in blocks_info)
+                if not overlaps_table and not cuts_block:
+                    if page_words is None:
+                        page_words = page.get_text("words")
+                    tokens = r"[^\W_]+"
+                    source = [word[4] for word in page_words if _inside(word[:4], tuple(bounds))]
+                    represented = " ".join(cell for _, row in group for cell in row)
+                    if Counter(re.findall(tokens, " ".join(source))) == Counter(re.findall(tokens, represented)):
+                        text = "\n".join(" | ".join(cell.replace("|", "\\|") for cell in row) for _, row in group)
+                        tables.append((tuple(bounds), text))
+            group = []
+        if len(cells) >= 3 and all(cells):
+            group.append((bbox, cells))
+    return tables
+
+
 def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) -> Document:
     options = options or {}
     doc = fitz.open(stream=raw, filetype="pdf")
@@ -997,6 +1040,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
         # repeated-line candidates: normalised text -> [(page_no, line bbox), ...]
         line_hits: dict[str, list[tuple[int, tuple]]] = {}
         page_tables: list[list[tuple]] = []      # per page: [(bbox, "a | b\nc | d"), ...]
+        explicit_table_regions: set[tuple[int, tuple]] = set()
         table_reports: list[str] = []
 
         for pno in range(total_pages):
@@ -1034,6 +1078,9 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
             tables, table_report = _pdf_tables(
                 page, repair_symbols=options.get("repair_pdf_table_symbols", True)
             )
+            spaced_tables = _spaced_pdf_tables(page, blocks_info, tables)
+            explicit_table_regions.update((pno, bbox) for bbox, _ in spaced_tables)
+            tables.extend(spaced_tables)
             page_tables.append(tables)
             table_reports.extend(f"page {pno + 1}: {item}" for item in table_report)
 
@@ -1057,7 +1104,8 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
             for t_bbox, t_text in page_tables[pno]:
                 raw_blocks.append({"page": pno + 1, "y": t_bbox[1], "x": t_bbox[0], "x1": t_bbox[2],
                                    "w": page_widths[pno], "text": t_text, "kind": "table",
-                                   "is_heading": False, "size": 0.0, "bbox": tuple(t_bbox)})
+                                   "is_heading": False, "size": 0.0, "bbox": tuple(t_bbox),
+                                   "explicit_table": (pno, tuple(t_bbox)) in explicit_table_regions})
             for block_bbox, lines_info in pages_blocks[pno]:
                 if any(_inside(block_bbox, t_bbox) for t_bbox, _t in page_tables[pno]):
                     continue                     # this text is a table cell: it is in the table block
@@ -1242,13 +1290,17 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
         warnings.extend(table_reports)
 
         blocks: list[Block] = []
+        explicit_pdf_table_ids = []
         counts: dict[int, int] = {}
         for idx, b in enumerate(raw_blocks):
             ch = chapter_of[idx]
             counts[ch] = counts.get(ch, 0) + 1
+            block_id = f"c{ch:03d}-b{counts[ch]:04d}"
+            if b.get("explicit_table"):
+                explicit_pdf_table_ids.append(block_id)
             blocks.append(
                 Block(
-                    id=f"c{ch:03d}-b{counts[ch]:04d}",
+                    id=block_id,
                     chapter=ch,
                     kind=b["kind"],
                     text=b["text"],
@@ -1268,6 +1320,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
             warnings=warnings,
             chapters=chapter_titles,
             skipped_content=skipped_content,
+            explicit_pdf_table_ids=explicit_pdf_table_ids or None,
         )
     finally:
         doc.close()

@@ -1,4 +1,4 @@
-# Feature parity: legacy predecessor → Translate Any Book
+# Feature parity with the predecessor
 
 Every legacy module (`msb/*.py`, root `*.py`) and every team in legacy `TEAMS.md`, mapped to TAB.
 Status: ✅ covered (equal or better) · 🟡 partial · ❌ missing → task · ⛔ intentionally not ported (reason given).
@@ -13,16 +13,16 @@ Status: ✅ covered (equal or better) · 🟡 partial · ❌ missing → task ·
 | arbitrate (consultant) | 2-model tribunal for leftovers | judge step | ✅ |
 | cmd_verify / cmd_fix / cmd_status | re-check, fix, status | `tab review/retry/status`, dashboard | ✅ |
 | luna_check.py | cheap sample second opinion | `tab audit` (language audit, sampled) | ✅ |
-| cmd_polish (language editor) | sample 60 paragraphs/book, polish | enrich.polish_sample (accepted only if checks find nothing new) | ✅ module, CLI pending |
+| cmd_polish (language editor) | sample or full-book language polish | `tab polish` and `tab polish --all`, both with check and semantic review guards | ✅ |
 | merge.py (`gabung`) | several books on one subject → one | merge.py + `tab merge` | ✅ |
 | coverage.py | every source sentence present in notes | enrich.coverage_report + `tab coverage`: source→extraction (same language) and extraction→translation (presence + numbers) | ✅ better (legacy-style cross-language matching was a bug, fixed) |
-| summary.py | "Summary" box per long section | enrich.summarize_sections (numbers must exist in the section) | ✅ module, export option pending |
+| summary.py | summary box per long section | Opt-in `export.summary` through `tab export`, with provenance and checked numbers | ✅ |
 | export.emphasize | ==highlight== doses/frequencies, **bold** warnings | enrich.emphasize, units + warning words per language pack, `export.highlight` | ✅ |
 
 ## PDF text repair
 | Legacy | Purpose | TAB | Status |
 |---|---|---|---|
-| continuation.py, cmd_sambung | rejoin sentences cut by columns/pages | pdf_repair.py + column-aware order | ✅ |
+| continuation.py, cmd_sambung | rejoin sentences cut by columns/pages | Deterministic PDF repair and opt-in two-reviewer decisions in `tab start` and `tab upgrade` | 🟡 Existing translations are reused on exact source matches |
 | rejoin.py, pulih_rejoin.py | OCR-layer (raster page) PDFs; restore wrongly dropped headers | text_repair.py | ✅ |
 | pulih_kalimat.py | recover missing source sentences by PDF position | text_repair.py | ✅ |
 | lists.py, butir_level.py | picture bullets merged into one paragraph; nested bullet levels | text_repair.py | ✅ |
@@ -43,16 +43,16 @@ Status: ✅ covered (equal or better) · 🟡 partial · ❌ missing → task ·
 | gambar_teks.py, blokdekor.py | crops that are really text / decorations | figure_repair.py + crop_team (text → shrink) | ✅ |
 | figfix.py, recrop.py | widen crops cut at an edge | crop_team.grow_crop (grows until background, original kept) | ✅ |
 | tim_crop.py, tim_satu.py, cek_gambar.py, dedupe_note.py | vision crop review, duplicates | crop_team.py + `roles.vision` (codex/opencode/ollama/OpenAI/Anthropic/Gemini), cached per crop; duplicates need pixel evidence (hash-only flagged 59 different ECGs) | ✅ better |
-| cellimg.py | pictures inside table cells (ECG strips) | assets.py `cell` + rendered inside the Obsidian table cell (predecessor book: 9/9 strips in the right row) | ✅ |
+| cellimg.py | pictures inside table cells | assets.py `cell` and Obsidian cell rendering, covered by synthetic EPUB tests | ✅ |
 | tata_letak.py, dl_detect.py | DocLayout-YOLO local layout detector | figure_repair.detect_layout hook (used when the optional package is installed) | ✅ optional |
 
 ## Tables
 | Legacy | Purpose | TAB | Status |
 |---|---|---|---|
-| tables.py | tables split over a page break | tables.py (module, tests) | 🟡 module ready, PDF wiring pending |
-| tabel_lepas.py, tabel_kolom.py, rebuild_tb.py | tables not recognised / wrong columns / broken → rebuild from PDF | tables.py (module, tests) + table image attached | 🟡 module ready, PDF wiring pending |
-| tim_tabel.py, visual.py | vision reads broken table from the original image | tables.review_table_with_ai (numbers must match) | 🟡 module ready, wiring pending |
-| export.table_rows | colspan "← same" | tables.py helper | 🟡 module ready |
+| tables.py | tables split over a page break | PDF preparation joins consecutive tables with continuity evidence | ✅ |
+| tabel_lepas.py, tabel_kolom.py, rebuild_tb.py | rebuild tables from PDF | PDF preparation checks explicit spacing and source words, and rebuilds suspect grids | 🟡 Tables without enough geometric evidence remain prose |
+| tim_tabel.py, visual.py | vision reads a broken table using the original image | Export uses the configured vision role for suspect grids and verifies source text and numbers | ✅ optional |
+| export.table_rows | colspan markers | Export renders colspan markers when `export.render_colspan` is enabled | ✅ |
 
 ## Layout team
 | Legacy | Purpose | TAB | Status |
@@ -64,10 +64,18 @@ Status: ✅ covered (equal or better) · 🟡 partial · ❌ missing → task ·
 ## OCR
 | Legacy | Purpose | TAB | Status |
 |---|---|---|---|
-| ocr_scan.py, ocr_epub.py | MinerU scan OCR | ocr.py (local Ollama vision, loopback only) | ✅ different engine |
+| ocr_scan.py, ocr_epub.py | scan OCR | PDF OCR routes to MinerU, local Ollama vision, or RapidOCR | 🟡 Local PDF OCR is verified. EPUB is extracted from its text and assets. |
 | ocr_clean.py | hallucination filter | ocr_quality.clean_ocr (loops, chatter, symbol runs; every removed line reported) wired into ocr.apply_ocr + ocr.py junk detection | ✅ |
-| ocr_verify.py, ocr_patch.py | cross-check with 2nd engine, patch lost numbers | ocr_quality.cross_check (optional RapidOCR) + patch_numbers (applies only when 2nd engine and a 3rd read agree, otherwise human review) | 🟡 module + tests; not yet called automatically (needs an optional 2nd OCR engine) |
-| ocr_figtext.py | text inside figures ("Text in picture" box) | ocr_quality.figure_text + render_figure_text | 🟡 module + tests; not yet called automatically |
+| ocr_verify.py, ocr_patch.py | second OCR read and checked numeric corrections | PDF OCR cross-checks with RapidOCR when available. A correction requires a corroborating third read. | ✅ optional |
+| ocr_figtext.py | text inside figures | Export uses local OCR and renders a callout when `extraction.ocr.figure_text` is enabled | ✅ optional |
+
+## Book commands
+
+| Command | Verified behavior |
+|---|---|
+| `tab audit-book` | Checks the exported notes, source inventory, and coverage. A synthetic export test matches a placed raster crop to its source PDF region. |
+| `tab upgrade` | Carries exact verified translations forward, including reviewed continuations and lists with established item boundaries. Ambiguous text is retained for review. |
+| `tab corpus-run` | Runs eligible books with bounded parallelism, then audits and exports them. Optional merge runs on groups that passed. |
 
 ## Orchestration (replaced)
 | Legacy | TAB | Status |

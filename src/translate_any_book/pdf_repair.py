@@ -134,15 +134,7 @@ def repair(doc: Document) -> tuple[Document, dict]:
             continue
         out.append(block)
 
-    result = Document(
-        title=doc.title,
-        source_path=doc.source_path,
-        source_sha256=doc.source_sha256,
-        format=doc.format,
-        blocks=out,
-        warnings=list(doc.warnings),
-        chapters=list(doc.chapters),
-    )
+    result = replace(doc, blocks=out, warnings=list(doc.warnings), chapters=list(doc.chapters))
 
     # Never drop text: every non-whitespace character must survive.  A
     # line-break hyphen is typography, not content, so each dehyphenated join

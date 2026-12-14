@@ -287,6 +287,9 @@ def validate(s: Settings, *, for_run: bool = False) -> list[str]:
     for pid, p in d["providers"].items():
         if not isinstance(p, dict) or p.get("kind") not in PROVIDER_KINDS:
             errs.append(f"providers.{pid}.kind must be one of {', '.join(sorted(PROVIDER_KINDS))}")
+        if isinstance(p, dict) and p.get("kind") == "ollama" and p.get("think") is not None:
+            if not isinstance(p["think"], bool):
+                errs.append(f"providers.{pid}.think must be true or false")
         for k, v in (p or {}).items():
             if k in ("api_key", "token", "password", "secret"):
                 errs.append(f"providers.{pid}.{k}: never store secrets here; use api_key_env with an environment variable name")

@@ -5,7 +5,7 @@ real book text is used or stored.
 
 Run from the worktree root::
 
-    ./.venv-tab/Scripts/python.exe -m pytest -q test_text_repair.py
+    python -m pytest -q tests/test_text_repair.py
 """
 
 import sys

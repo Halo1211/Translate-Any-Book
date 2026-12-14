@@ -102,6 +102,13 @@ privacy: {cloud_document_transfer: false, telemetry: false}
 
 Run `tab config preset local` to select the local preset. Check `tab doctor` and `tab models ollama` to see whether Ollama and a model are available.
 
+## Local OCR and reasoning controls
+
+Choose OCR and translation models independently. With Ollama, TAB checks the model for cloud aliases before
+sending document content. If a thinking-capable model consumes its output budget before returning a structured
+answer, try `think: false` under its provider settings and review the translation with a separate model.
+[Ollama thinking controls](https://docs.ollama.com/capabilities/thinking)
+
 ## Medical profile
 
 The medical preset changes the translation mode to academic, selects the medical profile, requires two reviewers, and blocks unresolved work. It does not select a provider or model for you. Use models you have explicitly selected, and do not treat review as clinical validation.

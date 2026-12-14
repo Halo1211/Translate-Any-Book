@@ -80,6 +80,25 @@ def test_audit_book_cli_writes_report_and_checks_saved_export(tmp_path, capsys):
         db.close()
 
 
+def test_audit_book_reports_gate_failure_when_saved_document_and_source_are_unavailable(tmp_path, capsys):
+    settings = _settings(tmp_path)
+    source = tmp_path / "book.txt"
+    db, jid, doc, _ = _job(settings, source, "The instructions describe a careful review.")
+    try:
+        (settings.workspace / "jobs" / jid / "document.json").unlink()
+        source.rename(source.with_name("moved.txt"))
+
+        code = cli.main(["--settings", str(settings.path), "--no-banner", "--json", "audit-book", jid])
+
+        assert code == cli.EXIT_GATE
+        result = json.loads(capsys.readouterr().out)
+        assert "could not read original source" in result["coverage"]["source_problem"]
+        assert not result["gate"]["passed"]
+        assert Path(result["report_path"]).is_file()
+    finally:
+        db.close()
+
+
 def test_start_split_ratio_gate_stops_before_job_creation(tmp_path, monkeypatch, capsys):
     settings = _settings(tmp_path)
     pdf = tmp_path / "split.pdf"
@@ -181,6 +200,63 @@ def test_audit_book_rechecks_real_manifest_and_reports_missing_crop(tmp_path, ca
     assert any(f["rule_id"] == "ASSET002" for f in result["asset_recheck"]["findings"])
     assert any(f["rule_id"] == "ASSET001" for f in result["asset_recheck"]["findings"])
     assert (vault / "00 - Asset audit.md").is_file()
+
+
+def test_export_book_audit_matches_the_placed_raster_to_its_source_region(tmp_path, capsys):
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+
+    settings = _settings(tmp_path)
+    source = tmp_path / "illustrated.pdf"
+    paragraph = "The illustration shows three distinct shaded shapes."
+    image = Image.new("RGB", (240, 140), "white")
+    drawing = ImageDraw.Draw(image)
+    drawing.rectangle((15, 15, 100, 125), fill="blue")
+    drawing.ellipse((110, 15, 225, 125), fill="orange")
+    payload = BytesIO()
+    image.save(payload, format="PNG")
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 80), paragraph)
+        page.insert_image(pymupdf.Rect(50, 200, 290, 340), stream=payload.getvalue())
+        pdf.save(source)
+    db, jid, _, _ = _job(settings, source, paragraph, fmt="pdf",
+                         translation="Ilustrasi ini menampilkan tiga bentuk dengan arsiran berbeda.")
+    db.close()
+
+    code = cli.main(["--settings", str(settings.path), "--no-banner", "--json", "export", jid])
+
+    assert code == cli.EXIT_OK
+    result = json.loads(capsys.readouterr().out)
+    manifest = result["manifest"]
+    assert manifest["asset_inventory"][0]["bbox"]
+    assert manifest["book_audit"]["passed"] is True
+
+
+def test_reexport_does_not_treat_generated_audit_updates_as_user_edits(tmp_path, capsys):
+    settings = _settings(tmp_path)
+    source = tmp_path / "summary.txt"
+    text = "This is a synthetic example about a careful review."
+    db, jid, _, _ = _job(settings, source, text, translation="Contoh sintetis ini menjelaskan tinjauan yang teliti.")
+    db.close()
+    common = ["--settings", str(settings.path), "--no-banner", "--json"]
+    assert cli.main([*common, "export", jid]) == cli.EXIT_OK
+    first = json.loads(capsys.readouterr().out)
+    vault = Path(first["path"])
+    manifest_path = vault / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_checks"] = {"unresolved": 1}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert cli.main([*common, "audit-book", jid]) == cli.EXIT_GATE
+    capsys.readouterr()
+    assert "Status: **unverified**" in (vault / "00 - Index.md").read_text(encoding="utf-8")
+
+    assert cli.main([*common, "export", jid]) == cli.EXIT_OK
+    result = json.loads(capsys.readouterr().out)
+    carried = result["manifest"]["preserved_user_content"]
+    assert not carried["conflicts"]
+    assert "00 - Book audit.md" not in carried["carried_forward"]
+    assert "Status: **reviewed**" in (vault / "00 - Index.md").read_text(encoding="utf-8")
 
 
 def test_check_notes_cli_saves_sampled_second_opinion_without_rewriting(tmp_path, capsys):

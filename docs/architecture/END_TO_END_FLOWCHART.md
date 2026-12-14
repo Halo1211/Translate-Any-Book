@@ -13,7 +13,7 @@ flowchart TD
     S2{"🔒 Settings valid?<br/>online AI allowed<br/>for every role and fallback?"}:::check
     S3["Fix settings<br/>tab doctor · tab config explain"]:::human
     P1["📖 <b>tab plan</b> book<br/>looked up in the books folder"]:::io
-    P2["🧹 Extract and tidy<br/>columns · broken sentences · tables<br/>pictures · page stamps"]:::local
+    P2["🧹 Extract and tidy<br/>columns · boxes · joined tables<br/>pictures · page stamps"]:::local
     P3["✂️ Split into pieces<br/>never inside a paragraph<br/>estimate AI requests"]:::local
     P4["📋 Plan shown<br/>nothing sent anywhere"]:::ok
     A1["🧭 <b>tab analyze</b><br/>lead AI reads a sample:<br/>field · style · terms · names"]:::ai
@@ -32,6 +32,10 @@ flowchart TD
 ```
 
 ## 2. Translating one piece
+
+When an approved start includes scanned pages, TAB runs the selected local OCR engine before it creates
+translation chunks. `tab upgrade` re-extracts a saved job and carries matching verified blocks forward.
+`tab corpus-run` applies the start, audit, and export stages to a folder of eligible books.
 
 ```mermaid
 flowchart TD
@@ -73,6 +77,9 @@ Without a judge, low-severity findings are only noted and all others go to repai
 job database immediately, so nothing that is finished is ever done twice.
 
 ## 3. Stopping, limits and the result
+
+Optional whole-book polish runs before export. The saved output retains the book audit and coverage reports,
+including gaps in notes, crops, boxes, numbers, or source text.
 
 ```mermaid
 flowchart TD

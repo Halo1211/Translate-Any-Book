@@ -16,7 +16,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import pymupdf
@@ -36,11 +35,11 @@ def _local_endpoint(endpoint: str) -> str:
 
 
 def _ollama_models(endpoint: str) -> list[str]:
+    from .providers import _http_json
     url = _local_endpoint(endpoint) + "/api/tags"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2) as response:
-        obj = json.loads(response.read().decode("utf-8", errors="replace"))
-    return [str(m.get("name")) for m in obj.get("models", []) if isinstance(m, dict) and m.get("name")]
+    obj = _http_json(url, None, {}, 2, "GET")
+    return [str(m["name"]) for m in obj.get("models", []) if isinstance(m, dict) and m.get("name")
+            and not m.get("remote_model") and not m.get("remote_host")]
 
 
 def _ocr_python(config: dict | None = None) -> str:
@@ -102,8 +101,8 @@ def _rapidocr_installed() -> bool:
 
 def rapidocr_setup_command() -> str:
     """Copyable command for installing the current English/Latin-capable package."""
-    python = r".\.venv-ocr\Scripts\python.exe" if os.name == "nt" else "./.venv-ocr/bin/python"
-    return f'{python} -m pip install "rapidocr>=3"'
+    python = r".\.venv\Scripts\python.exe" if os.name == "nt" else "./.venv/bin/python"
+    return f'{python} -m pip install "rapidocr==3.7.0" onnxruntime'
 
 
 def inspect_engines(*, hardware: dict | None = None, config: dict | None = None) -> dict:
@@ -294,6 +293,8 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
             "capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace",
             "timeout": timeout,
         }
+        if server_start:
+            kwargs["env"] = {**os.environ, "MINERU_TELEMETRY_DISABLED": "1"}
         if server_start and os.name == "nt":
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -326,8 +327,8 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
             return {}, failed_call("MinerU server start", started)
         started_by_tab = bool(re.search(r"Server started \(PID \d+\)", str(started.stdout or "")))
 
-    # MinerU enables anonymous telemetry by default. Its "telemetry disable" command only works while the
-    # local server runs, so it is sent right after the server is up and before any parse.
+    # New servers inherit the opt-out before startup. Also persist the setting
+    # on the active server before parsing, including a previously started server.
     telemetry_error = None
     try:
         telemetry = invoke([*command, "telemetry", "disable"])
@@ -458,7 +459,10 @@ def run_ocr(pdf_path, pages: list[int], cfg: dict | None = None, *, hardware: di
     Returns ``(page_results, report)``.  The report always names the selected
     engine and why; errors are warnings and never erase other page results.
     """
-    cfg = cfg or {}
+    return _run_ocr(pdf_path, pages, cfg or {}, hardware, allow_fallback=True)
+
+
+def _run_ocr(pdf_path, pages: list[int], cfg: dict, hardware, *, allow_fallback: bool):
     requested = str(cfg.get("engine", "auto")).casefold()
     if requested not in ("auto", "mineru", "ollama", "rapidocr"):
         requested = "auto"
@@ -507,52 +511,44 @@ def run_ocr(pdf_path, pages: list[int], cfg: dict | None = None, *, hardware: di
         failure = f"{type(exc).__name__}: {exc}"
     if failure:
         report["warnings"].append(f"{engine} OCR unavailable: {failure}")
+    def usable(result):
+        return bool(result and not result.get("error") and (result.get("text") or "").strip())
+
+    missing_pages = [page for page in pages if not usable(results.get(page))]
+    if allow_fallback and missing_pages:
+        if not failure:
+            report["warnings"].append(
+                f"{engine} OCR returned no usable text for page(s) {', '.join(map(str, missing_pages))}"
+            )
+        has_primary_text = any(usable(result) for result in results.values())
         fallback_order = [recommendation["engine"], "ollama", "rapidocr", "mineru"]
         for fallback in dict.fromkeys(fallback_order):
             if fallback == engine or fallback not in ("ollama", "rapidocr", "mineru"):
                 continue
             if fallback == "mineru" and float(status.get("gpu_gb") or 0) < 8:
                 continue
-            if not (status.get(fallback) or {}).get("available", (status.get(fallback) or {}).get("installed")):
-                continue
-            report["warnings"].append(f"Falling back to {fallback} OCR")
-            retry_cfg = dict(cfg, engine=fallback)
-            fallback_results, fallback_report = run_ocr(pdf_path, pages, retry_cfg, hardware=hardware)
-            if fallback_results:
-                # Never replace successful primary text with a fallback. Only
-                # fill pages the primary engine failed to read.
-                primary_success = any(r and not r.get("error") and (r.get("text") or "").strip()
-                                      for r in results.values())
-                for page_no, fallback_result in fallback_results.items():
-                    primary_result = results.get(page_no)
-                    if not primary_result or primary_result.get("error") or not (primary_result.get("text") or "").strip():
-                        results[page_no] = fallback_result
-                report.setdefault("fallback_engines", []).append(fallback)
-                if not primary_success:
-                    engine = fallback
-                    report["engine"] = engine
-                if fallback_report.get("model"):
-                    report["model"] = fallback_report["model"]
-                report["warnings"].extend(fallback_report.get("warnings", []))
-                break
-    missing_pages = sorted(set(int(p) for p in pages) - set(results))
-    if missing_pages and not failure:
-        report["warnings"].append(
-            f"{engine} OCR returned no output for page(s) {', '.join(map(str, missing_pages))}; "
-            "any available fallback is used")
-        for fallback in ("ollama", "rapidocr", "mineru"):
-            if fallback == engine or (fallback == "mineru" and float(status.get("gpu_gb") or 0) < 8):
-                continue
             info = status.get(fallback) or {}
             if not info.get("available", info.get("installed")):
                 continue
-            fallback_results, fallback_report = run_ocr(
-                pdf_path, [p for p in missing_pages], dict(cfg, engine=fallback), hardware=hardware)
-            for page_no, fallback_result in fallback_results.items():
-                results.setdefault(page_no, fallback_result)
-            if fallback_results:
-                report.setdefault("fallback_engines", []).append(fallback)
-                report["warnings"].extend(fallback_report.get("warnings", []))
+            report["warnings"].append(f"Falling back to {fallback} OCR")
+            fallback_results, fallback_report = _run_ocr(
+                pdf_path, missing_pages, dict(cfg, engine=fallback), hardware, allow_fallback=False)
+            report["warnings"].extend(fallback_report["warnings"])
+            recovered = {
+                page: fallback_results[page] for page in missing_pages if usable(fallback_results.get(page))
+            }
+            if not recovered:
+                continue
+            results.update(recovered)
+            report.setdefault("fallback_engines", []).append(fallback)
+            if not has_primary_text and report["engine"] == engine:
+                report["engine"] = fallback
+                for key in ("model", "package"):
+                    report.pop(key, None)
+                    if key in fallback_report:
+                        report[key] = fallback_report[key]
+            missing_pages = [page for page in missing_pages if page not in recovered]
+            if not missing_pages:
                 break
     if not results and not report["warnings"]:
         report["warnings"].append(f"No usable local OCR engine: {recommendation['reason']}")
@@ -568,6 +564,8 @@ class _LocalOllamaProvider:
     def run(self, model, prompt, timeout, images=None):
         import base64
         from .ocr import _post
+        from .providers import require_local_ollama_model
+        require_local_ollama_model(self.endpoint, model, timeout)
         encoded = [base64.b64encode(Path(image).read_bytes()).decode("ascii") for image in (images or [])]
         reply = _post(self.endpoint, {"model": model, "prompt": prompt, "images": encoded,
                                       "stream": False, "options": {"temperature": 0}}, timeout)

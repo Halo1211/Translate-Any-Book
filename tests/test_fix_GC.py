@@ -108,8 +108,9 @@ def test_gc5_limited_fully_scanned_trial_reads_only_pages_needed_for_its_chunks(
 
 def test_gc6_malformed_analysis_is_reported_without_a_traceback(tmp_path, monkeypatch, capsys):
     settings = SimpleNamespace(
-        workspace=tmp_path / "ws",
+        path=None,
         data={
+            "workspace": str(tmp_path / "ws"),
             "roles": {"judge": {"route": None}, "translator": {"route": "fake:default"}},
             "providers": {"fake": {"kind": "fake"}},
             "privacy": {"cloud_document_transfer": True},
@@ -130,7 +131,9 @@ def test_gc6_malformed_analysis_is_reported_without_a_traceback(tmp_path, monkey
     )
     monkeypatch.setattr(providers, "parse_json", lambda _text: {"glossary": 42})
 
-    result = cli.cmd_analyze(SimpleNamespace(approve=False, again=False))
+    source = tmp_path / "book.txt"
+    source.write_text("Synthetic source for analysis.", encoding="utf-8")
+    result = cli.cmd_analyze(SimpleNamespace(book=str(source), approve=False, again=False))
 
     assert result == cli.EXIT_ERR
     assert "invalid analysis" in capsys.readouterr().err

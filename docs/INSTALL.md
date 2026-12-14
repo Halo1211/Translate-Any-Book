@@ -79,6 +79,21 @@ The installers are safe to run again. A damaged `.venv` is renamed to `.venv.bro
 If `tab` is not found, use the always-available fallback from the TAB folder:
 `.venv\Scripts\python -m translate_any_book doctor` (Windows) or `.venv/bin/python -m translate_any_book doctor`.
 
+## Optional local OCR and layout tools
+
+`tab doctor` reports the engines and models it can find. Install model files as a separate setup step so
+inference can run offline.
+
+| Engine | Local setup |
+|---|---|
+| MinerU | Create a separate Python environment named `.venv-ocr`. Install MinerU there and run `mineru-models-download --tier standard` from that environment. TAB starts its local server with telemetry disabled and stops servers it started. |
+| DeepSeek-OCR-2 | Start Ollama with `OLLAMA_NO_CLOUD=1`. Install the model with `ollama pull hf.co/sabafallah/DeepSeek-OCR-2-GGUF:Q4_K_M`. Use the full model name in `extraction.ocr.model`. |
+| RapidOCR | Install `rapidocr==3.7.0` and `onnxruntime` in TAB's Python environment. Put the English PP-OCRv4 recognizer and dictionary in the package's `models` folder. This version bundles the detector and classifier. [Recognizer](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_infer.onnx) · [Dictionary](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_infer/en_dict.txt) |
+| DocLayout-YOLO | Install `doclayout-yolo` in `.venv-ocr` and put the DocStructBench weights in that environment's `models` folder. Enable `extraction.layout_detector.enabled` to use it for PDF crops. [Official weights](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench/blob/6ca187770140c08d9541a362670ad64b0f7f817f/doclayout_yolo_docstructbench_imgsz1024.pt) |
+
+Use `tab config explain extraction.ocr.engine` to choose an engine and `tab config set extraction.ocr.enabled true`
+to enable OCR. Planning reports scanned pages. OCR starts after you approve a translation run.
+
 ## What is in the TAB folder
 
 | Folder or file | What it is |

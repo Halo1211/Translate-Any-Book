@@ -63,7 +63,7 @@ requests at the same time, choose a slower speed: `tab config set translation.pr
 **"Book file not found: …"**
 Put the book in the **`books`** folder inside the TAB folder (`tab open books` opens it) and type only its name,
 in quotes if it has spaces: `tab plan "My Book.pdf"`. Or give the full path:
-`tab plan "local-home\Downloads\My Book.pdf"`.
+`tab plan "books/My Book.pdf"`.
 
 **"Cannot read …: the file looks damaged, password/DRM-protected, or is not really a … file"**
 TAB cannot open the file. Check that it opens in a normal reader. Copy-protected (DRM) e-books cannot be read.
@@ -100,6 +100,15 @@ Write chapter numbers with the smaller number first: `--chapters 2-4`, or a list
 shows how many chapters the book has.
 
 ## Results
+
+- **A scan shows junk or conflicting numbers.** Inspect the page and its OCR report. TAB can try a second
+  engine and flags uncertain text or numbers for review.
+- **MinerU reports a startup or telemetry error.** Check the OCR environment and install the standard model tier.
+  TAB stops that MinerU attempt if it cannot disable telemetry. Check which engine the report names.
+- **Layout or OCR model files are missing.** Install the weights during setup and retry.
+  [Offline model setup](INSTALL.md#optional-local-ocr-and-layout-tools)
+- **The book audit fails after export.** Run `tab audit-book` and read the listed gaps. Compare source regions,
+  text, and assets before resolving the findings.
 
 **I cannot find my translated book.**
 Type `tab open`. The results are in the TAB folder under `workspace\output\<book title>`; Word, PDF and other files

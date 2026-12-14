@@ -2,7 +2,7 @@
 
 Run with::
 
-    ./.venv-tab/Scripts/python.exe -m pytest -q test_p2.py
+    python -m pytest -q tests/test_p2.py
 """
 
 import base64
@@ -232,6 +232,18 @@ def test_apply_ocr_ids_and_warnings():
     assert "page 9: no text layer (OCR needed)" in out.warnings
 
 
+def test_pdf_repair_and_ocr_preserve_prepared_source_metadata():
+    doc = make_doc([b("c001-b0001", "Existing source.", page=1)])
+    doc.extractor_version = "fixture-extractor"
+    doc.skipped_content = [{"page": 1, "text": "Reference content retained for audit."}]
+    repaired, _ = pdf_repair.repair(doc)
+    with_ocr = ocr.apply_ocr(repaired, {2: {"text": "A scanned page with useful source text."}})
+
+    assert with_ocr.extractor_version == doc.extractor_version
+    assert with_ocr.skipped_content == doc.skipped_content
+    assert any(block.page == 2 for block in with_ocr.blocks)
+
+
 def test_apply_ocr_skips_junk_keeps_page_reported_and_reports_errors():
     doc = make_doc(
         [b("c001-b0001", "Scanned page.", page=1)],
@@ -258,12 +270,14 @@ def test_apply_ocr_skips_junk_keeps_page_reported_and_reports_errors():
 class _OCRHandler(BaseHTTPRequestHandler):
     requests = []
     response_text = "OCR text."
+    model_details = {"model_info": {}}
 
     def do_POST(self):  # noqa: N802 - http.server API
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)
         type(self).requests.append((self.path, json.loads(raw.decode("utf-8"))))
-        body = json.dumps({"response": type(self).response_text}).encode("utf-8")
+        reply = type(self).model_details if self.path == "/api/show" else {"response": type(self).response_text}
+        body = json.dumps(reply).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -304,8 +318,9 @@ def test_ocr_pages_posts_expected_payload(tmp_path, ocr_server):
     assert results[1]["confidence"] is None
     assert results[1]["junk"] is False
 
-    assert len(handler.requests) == 1
-    path, payload = handler.requests[0]
+    assert len(handler.requests) == 2
+    assert handler.requests[0] == ("/api/show", {"model": "test-model"})
+    path, payload = handler.requests[1]
     assert path == "/api/generate"
     assert payload["model"] == "test-model"
     assert payload["prompt"] == ocr.PROMPT
@@ -313,6 +328,20 @@ def test_ocr_pages_posts_expected_payload(tmp_path, ocr_server):
     assert payload["options"] == {"temperature": 0}
     png = base64.b64decode(payload["images"][0])
     assert png.startswith(b"\x89PNG")
+
+
+def test_ocr_never_sends_an_image_to_a_cloud_model_behind_loopback(tmp_path, ocr_server):
+    from translate_any_book.providers import ProviderError
+
+    handler, endpoint = ocr_server
+    handler.model_details = {"model_info": {}, "remote_host": "https://model.example"}
+    pdf = tmp_path / "scan.pdf"
+    make_pdf(pdf, ["Synthetic check"])
+
+    with pytest.raises(ProviderError, match="runs locally"):
+        ocr.ocr_pages(pdf, [1], endpoint=endpoint, model="custom-alias")
+
+    assert handler.requests == [("/api/show", {"model": "custom-alias"})]
 
 
 def test_ocr_pages_flags_junk_but_keeps_text(tmp_path, ocr_server):

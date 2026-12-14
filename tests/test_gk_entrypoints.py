@@ -130,6 +130,66 @@ def test_export_pipeline_emphasizes_table_cells_and_callouts_and_adds_navigation
     assert any(change["rule"] == "outline_sequence" for change in report["typography"]["changes"])
 
 
+def test_prepare_entrypoint_keeps_every_fragment_in_continuation_chain(tmp_path):
+    parts = [
+        "The first fragment starts a longer sentence with a reference to the",
+        "middle fragment that describes the next part and points to the",
+        "last fragment.",
+    ]
+    doc = Document("Synthetic", "synthetic.pdf", "b" * 64, "pdf", [
+        Block(str(index), 1, "paragraph", text, 1) for index, text in enumerate(parts)
+    ], [], ["Chapter"])
+
+    def reviewer(prompt):
+        items = json.loads(prompt.split("\n", 1)[1])
+        next_id = {"0": "1", "1": "2"}
+        return {"joins": {item["key"]: next_id.get(item["cut_id"]) for item in items}}
+
+    report = repair_continuations(doc, [reviewer, reviewer], tmp_path / "continuations.json")
+
+    assert [block.text for block in doc.blocks] == [" ".join(parts)]
+    assert len(report["applied"]) == 2
+    assert report["pending"] == []
+
+
+def test_prepare_entrypoint_reports_malformed_continuation_response(tmp_path):
+    parts = [
+        "The first fragment starts a longer sentence with a reference to the",
+        "last fragment.",
+    ]
+    doc = Document("Synthetic", "synthetic.pdf", "b" * 64, "pdf", [
+        Block(str(index), 1, "paragraph", text, 1) for index, text in enumerate(parts)
+    ], [], ["Chapter"])
+
+    report = repair_continuations(
+        doc, [lambda _: {"joins": [1]}, lambda _: {"joins": "invalid"}],
+        tmp_path / "continuations.json",
+    )
+
+    assert [block.text for block in doc.blocks] == parts
+    assert report["pending"] == ["0"]
+    assert report["applied"] == []
+
+
+def test_prepare_entrypoint_reviews_identical_cuts_independently(tmp_path):
+    cut = "Both paragraphs end with exactly the same unfinished reference to the"
+    doc = Document("Synthetic", "synthetic.pdf", "b" * 64, "pdf", [
+        Block("first", 1, "paragraph", cut, 1),
+        Block("second", 1, "paragraph", cut, 1),
+        Block("tail", 1, "paragraph", "remaining fragment.", 1),
+    ], [], ["Chapter"])
+    reviewed = []
+
+    def reviewer(prompt):
+        items = json.loads(prompt.split("\n", 1)[1])
+        reviewed.append([item["cut_id"] for item in items])
+        return {"joins": {}}
+
+    repair_continuations(doc, [reviewer, reviewer], tmp_path / "continuations.json")
+
+    assert reviewed == [["first", "second"], ["first", "second"]]
+
+
 def test_prepare_entrypoint_applies_only_unanimous_cached_continuations(tmp_path):
     doc = Document("Synthetic", "synthetic.pdf", "b" * 64, "pdf", [
         Block("cut", 1, "paragraph",

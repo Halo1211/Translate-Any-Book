@@ -207,6 +207,54 @@ def test_scanned_page_pipeline_runs_local_mineru_server_and_maps_absolute_pages(
         assert startupinfo.wShowWindow == 0  # SW_HIDE
 
 
+def test_doclayout_uses_only_local_weights_and_disables_network_probes(tmp_path, monkeypatch):
+    import socket
+    from types import SimpleNamespace
+    import pytest
+    from translate_any_book.helpers import doclayout_runner
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    load_calls = []
+
+    def load(path):
+        load_calls.append(path)
+        with pytest.raises(OSError, match="offline"):
+            socket.create_connection(("192.0.2.1", 53))
+        return SimpleNamespace(predict=lambda *args, **kwargs: [])
+
+    monkeypatch.setitem(sys.modules, "doclayout_yolo", SimpleNamespace(YOLOv10=load))
+    with pytest.raises(FileNotFoundError, match="Install"):
+        doclayout_runner.detect("synthetic.png")
+    assert load_calls == []
+    weights = tmp_path / doclayout_runner._WEIGHT_NAME
+    weights.touch()
+    real_create_connection = socket.create_connection
+    assert doclayout_runner.detect("synthetic.png") == []
+    assert load_calls == [str(weights)]
+    assert socket.create_connection is real_create_connection
+
+
+def test_mineru_telemetry_is_disabled_in_the_server_start_environment(monkeypatch):
+    monkeypatch.setenv("MINERU_TELEMETRY_DISABLED", "0")
+    monkeypatch.setattr(ocr_engines, "_mineru_executable", lambda _cfg: "mineru")
+    start_environments = []
+
+    def run(argv, **kwargs):
+        command = argv[1:]
+        if command == ["server", "status"]:
+            return ocr_engines.subprocess.CompletedProcess(argv, 0, "Server is not running.", "")
+        if command == ["server", "start"]:
+            start_environments.append(kwargs.get("env", {}))
+            return ocr_engines.subprocess.CompletedProcess(argv, 0, "Server started (PID 42)", "")
+        return ocr_engines.subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(ocr_engines.subprocess, "run", run)
+    ocr_engines._run_mineru("scan.pdf", [], {})
+
+    assert [env.get("MINERU_TELEMETRY_DISABLED") for env in start_environments] == ["1"]
+
+
 def test_scanned_page_pipeline_does_not_stop_a_mineru_server_it_did_not_start(tmp_path, monkeypatch):
     pdf = tmp_path / "scan.pdf"
     pdf_doc = pymupdf.open()
@@ -280,6 +328,68 @@ def test_scanned_page_pipeline_reports_mineru_failure_and_names_fallback(tmp_pat
     assert any("render worker exited with code 3221225794" in warning for warning in result.warnings)
     assert any("Falling back to ollama OCR" in warning for warning in result.warnings)
     assert any("OCR engine: ollama" in warning for warning in result.warnings)
+
+
+def test_failed_ocr_fallback_engines_are_attempted_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(ocr_engines, "inspect_engines", lambda **kwargs: {
+        "gpu_gb": 8,
+        "mineru": {"installed": True},
+        "ollama": {"available": False},
+        "rapidocr": {"installed": True},
+    })
+    calls = []
+
+    def mineru(*args):
+        calls.append("mineru")
+        return {}, "MinerU failed"
+
+    def rapidocr(*args, **kwargs):
+        calls.append("rapidocr")
+        return {1: {"text": "", "error": "RapidOCR failed"}}
+
+    monkeypatch.setattr(ocr_engines, "_run_mineru", mineru)
+    monkeypatch.setattr(ocr_engines, "_rapidocr_pages", rapidocr)
+    results, report = ocr_engines.run_ocr(tmp_path / "scan.pdf", [1], {"engine": "mineru"})
+
+    assert calls == ["mineru", "rapidocr"]
+    assert results == {}
+    assert report["engine"] == "mineru"
+    assert any("MinerU failed" in warning for warning in report["warnings"])
+    assert any("RapidOCR failed" in warning for warning in report["warnings"])
+
+
+def test_ocr_recovers_blank_pages_without_rereading_successful_pages(tmp_path, monkeypatch):
+    from translate_any_book import ocr
+
+    monkeypatch.setattr(ocr_engines, "inspect_engines", lambda **kwargs: {
+        "gpu_gb": 8,
+        "mineru": {"installed": True},
+        "ollama": {"available": True, "vision_models": ["local-vision"]},
+        "rapidocr": {"installed": True},
+    })
+    calls = []
+
+    def mineru(path, pages, cfg):
+        calls.append(("mineru", pages))
+        return {1: {"text": "First page"}, 2: {"text": ""}}, None
+
+    def ollama(path, pages, **kwargs):
+        calls.append(("ollama", pages))
+        return {2: {"text": "Second page"}}
+
+    def rapidocr(path, pages, dpi, **kwargs):
+        calls.append(("rapidocr", pages))
+        return {3: {"text": "Third page"}}
+
+    monkeypatch.setattr(ocr_engines, "_run_mineru", mineru)
+    monkeypatch.setattr(ocr, "ocr_pages", ollama)
+    monkeypatch.setattr(ocr_engines, "_rapidocr_pages", rapidocr)
+    results, report = ocr_engines.run_ocr(tmp_path / "scan.pdf", [1, 2, 3], {"engine": "mineru"})
+
+    assert calls == [("mineru", [1, 2, 3]), ("ollama", [2, 3]), ("rapidocr", [3])]
+    assert [results[p]["text"] for p in (1, 2, 3)] == ["First page", "Second page", "Third page"]
+    assert report["engine"] == "mineru"
+    assert report["fallback_engines"] == ["ollama", "rapidocr"]
 
 
 def test_run_ocr_uses_rapidocr_boxes_for_column_order_and_keeps_low_scores(tmp_path, monkeypatch):
@@ -475,14 +585,16 @@ def test_doctor_reports_ocr_engine_recommendation_via_cli_main(tmp_path, capsys,
     assert any("mineru-models-download" in command and "--tier standard" in command
                for command in report["mineru_setup_commands"])
     assert "mineru telemetry disable" in report["mineru_setup_commands"]
-    assert "rapidocr>=3" in report["rapidocr_setup_command"]
+    assert "rapidocr==3.7.0" in report["rapidocr_setup_command"]
+    assert ".venv-ocr" not in report["rapidocr_setup_command"]
 
     assert cli.main(["--settings", str(settings_path), "doctor"]) == 0
     human_report = capsys.readouterr().out
     assert "mineru telemetry disable" in human_report
     assert "MinerU 4 local setup" in human_report
     assert "RapidOCR English/Latin setup" in human_report
-    assert "rapidocr>=3" in human_report
+    assert "rapidocr==3.7.0" in human_report
+    assert "local English model and dictionary" in human_report
     assert "rapidocr / English/Latin (LangRec.EN)" in human_report
 
 

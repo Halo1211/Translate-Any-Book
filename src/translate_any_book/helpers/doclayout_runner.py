@@ -8,21 +8,43 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
+import socket
 import sys
+
+_WEIGHT_NAME = "doclayout_yolo_docstructbench_imgsz1024.pt"
+
+
+def _offline_connection(*args, **kwargs):
+    raise OSError("DocLayout-YOLO is offline")
+
+
+class _OfflineSocket(socket.socket):
+    connect = _offline_connection
+    connect_ex = _offline_connection
 
 
 def detect(image: str, *, device: str = "cpu", conf: float = 0.25) -> list[dict]:
+    weights = Path(_WEIGHT_NAME)
+    if not weights.is_file():
+        weights = Path(sys.prefix) / "models" / _WEIGHT_NAME
+    if not weights.is_file():
+        raise FileNotFoundError(f"Install {_WEIGHT_NAME} locally before running the layout detector")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    import doclayout_yolo
+    os.environ["YOLO_AUTOINSTALL"] = "false"
+    create_connection, socket_type = socket.create_connection, socket.socket
+    socket.create_connection, socket.socket = _offline_connection, _OfflineSocket
+    try:
+        import doclayout_yolo
 
-    detector = getattr(doclayout_yolo, "YOLOv10", None)
-    if detector is None:
-        raise RuntimeError("doclayout_yolo does not expose YOLOv10")
-    # Do not let the package fetch weights. It must find the default weights
-    # in its local cache/current installation.
-    model = detector("doclayout_yolo_docstructbench_imgsz1024.pt")
-    predictions = model.predict(image, imgsz=1024, conf=conf, device=device, verbose=False)
+        detector = getattr(doclayout_yolo, "YOLOv10", None)
+        if detector is None:
+            raise RuntimeError("doclayout_yolo does not expose YOLOv10")
+        model = detector(str(weights.resolve()))
+        predictions = model.predict(image, imgsz=1024, conf=conf, device=device, verbose=False)
+    finally:
+        socket.create_connection, socket.socket = create_connection, socket_type
     out = []
     for prediction in predictions or []:
         boxes = getattr(prediction, "boxes", None)

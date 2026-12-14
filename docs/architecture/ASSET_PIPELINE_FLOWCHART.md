@@ -7,14 +7,15 @@ the optional **vision** checker uses an AI (and only when you set a `vision` rou
 flowchart TD
     A["📖 Book file"]:::io --> B["🧹 Extract text<br/>extraction.py · text_repair.py<br/>pdf_repair.py · watermark.py"]:::local
     A --> C["🖼️ Cut out pictures and tables<br/>assets.py<br/>rendered from the page, so labels and arrows stay"]:::local
-    B -- "page has no text<br/>(scanned)" --> O["🔎 OCR with a local vision model<br/>ocr.py · Ollama on 127.0.0.1"]:::ai
-    O --> B
-    C --> D["🧩 Whole-page scans: split into single pictures,<br/>remove headers and page numbers<br/>figure_repair.py"]:::local
+    B -- "page has no text and OCR approved" --> O["🔎 Local OCR<br/>MinerU · DeepSeek-OCR-2 · RapidOCR"]:::ai
+    O --> Q["Compare the second read<br/>retain uncertain pages and flag numbers"]:::check --> B
+    B --> R["Join continued tables<br/>preserve explicit cell boundaries and boxes"]:::local
+    C --> D["🧩 Crop figures using PDF geometry<br/>and optional DocLayout-YOLO detections"]:::local
     D --> E["🔍 Crop checks<br/>duplicate · blank · strip · cut off<br/>crop_team.py"]:::check
     E -. "optional vision route" .-> V["🤖 Vision checker looks at contact sheets"]:::ai
     V -.-> E
     E --> F["🔗 Link each picture to its caption<br/>and to the paragraph it follows"]:::local
-    B --> T["🤖 Text and captions translated and checked"]:::ai
+    R --> T["🤖 Text and captions translated and checked"]:::ai
     F --> X["📦 Export: picture placed after its paragraph,<br/>caption translated; excluded crops skipped"]:::io
     T --> X
     X --> L["📐 Layout checks on the notes<br/>layout_team.py · layout_visual.py<br/>(word count must stay identical)"]:::check
@@ -30,9 +31,9 @@ flowchart TD
 | Picture and table crops, caption links, de-duplication | `assets.py` | no |
 | Whole-page scan splitting | `figure_repair.py:repair_assets` | no |
 | Crop checks and fixes (crops grow or shrink; originals are never overwritten) | `crop_team.py:run_crop_team` | optional `vision` role |
-| OCR of scanned pages | `ocr.py` (loopback model server only) | local vision model |
+| OCR of scanned pages | `ocr_engines.py` and `ocr_quality.py` | local OCR and optional second read |
+| Table boundaries, joined rows and cell content | `extraction.py`, `tables.py`, `prepare.py` | optional local or consented vision review |
 | Layout checks and safe fixes | `layout_team.py`, `layout_visual.py` | optional `layout` role |
 
-**Not used automatically yet** (code and tests exist, see the
-[feature parity matrix](../audit/FEATURE_PARITY_MATRIX.md)): rebuilding broken tables from the PDF
-(`tables.py`) and the second-engine OCR cross-check and text-inside-pictures box (`ocr_quality.py`).
+Text inside pictures can be shown in a callout when `extraction.ocr.figure_text` is enabled. OCR disagreements
+and suspected crop issues stay in the reports for review. [Feature parity matrix](../audit/FEATURE_PARITY_MATRIX.md)

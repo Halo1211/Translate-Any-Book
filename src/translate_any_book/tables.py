@@ -223,6 +223,7 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
     """
     result = TableRepairResult()
     blocks = list(getattr(document, "blocks", []))
+    explicit_tables = set(getattr(document, "explicit_pdf_table_ids", None) or ())
     opened = fitz.open(pdf) if pdf else None
     try:
         # Existing tables: normalize rows, recognize colspan markers, and retain image metadata.
@@ -254,6 +255,8 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
             if _kind(block) != "table" and _kind(block) not in {"caption", "paragraph"}:
                 continue
             if _kind(block) == "table" and _id(block, i) in result.rows:
+                if _id(block, i) in explicit_tables:
+                    continue
                 # Recover an empty/broken row grid from words occupying the table bbox.
                 words = _words(page, rect)
                 current = result.rows[_id(block, i)]
@@ -277,6 +280,7 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
                 continue
             # Loose line should be visually adjacent to a table on same/next page.
             related = next(((j, t) for j, t in enumerate(blocks) if _kind(t) == "table" and
+                            _id(t, j) not in explicit_tables and
                             _page(t) in (page_no, page_no - 1) and _bbox(t) is not None and
                             (_bbox(t).y1 >= rect.y0 - 55 or _page(t) == page_no - 1)), None)
             if not related:
@@ -378,7 +382,7 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
         for i, block in enumerate(blocks):
             bid = _id(block, i)
             rows = result.rows.get(bid)
-            if not rows or len(rows) < 3 or _page(block) is None:
+            if bid in explicit_tables or not rows or len(rows) < 3 or _page(block) is None:
                 continue
             width = _row_width(rows)
             if width < 2:

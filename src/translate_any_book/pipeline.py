@@ -127,7 +127,7 @@ def plan_chunks(doc, max_chars: int) -> list[dict]:
 
 
 def upgrade_job(ledger: Ledger, job_id: str, document, chunks: list[dict], settings: Settings,
-                *, allow_retranslate: bool = False) -> dict:
+                *, allow_retranslate: bool = False, verified_continuations=()) -> dict:
     """Create an incrementally upgraded job without throwing away the prior source or translations.
 
     Exact source blocks retain their previous translations, even when stable IDs moved. Old blocks that no longer
@@ -151,11 +151,80 @@ def upgrade_job(ledger: Ledger, job_id: str, document, chunks: list[dict], setti
     if not old_doc_blocks:
         old_doc_blocks = [dict(b) for c in old_chunks for b in c["blocks"]]
 
+    old_translations = {}
+    old_verified_ids = set()
+    for chunk in old_chunks:
+        translations = chunk.get("translation") or {}
+        for block in chunk["blocks"]:
+            block_id = block["id"]
+            if translations.get(block_id) is not None:
+                old_translations[str(block_id)] = str(translations[block_id])
+            if chunk["state"] in DONE_STATES:
+                old_verified_ids.add(str(block_id))
+    if verified_continuations:
+        old_by_id = {str(block["id"]): block for block in old_doc_blocks}
+        new_by_id = {str(block.id): block for block in document.blocks}
+        links = {item["cut"]: item["continuation"] for item in verified_continuations}
+        targets = set(links.values())
+        combined = set()
+        for root in links:
+            if root in targets:
+                continue
+            chain = [root]
+            while chain[-1] in links:
+                chain.append(links[chain[-1]])
+            if root not in new_by_id or not all(
+                bid in old_by_id and bid in old_verified_ids and old_translations.get(bid, "").strip()
+                for bid in chain
+            ):
+                continue
+            joined_source = " ".join(old_by_id[bid]["text"].strip() for bid in chain)
+            if joined_source != new_by_id[root].text:
+                continue
+            old_by_id[root]["text"] = joined_source
+            old_translations[root] = " ".join(old_translations[bid].strip() for bid in chain)
+            combined.update(chain[1:])
+        old_doc_blocks = [block for block in old_doc_blocks if str(block["id"]) not in combined]
+
     def key(block):
         return (str(block.get("kind") or "paragraph"),
                 re.sub(r"\s+", " ", str(block.get("text") or "")).strip())
 
     new_blocks = [asdict(b) if not isinstance(b, dict) else dict(b) for b in document.blocks]
+    recovered_lists = 0
+    if getattr(document, "format", "") == "pdf":
+        from .text_repair import _BULLET_RE
+
+        # A previously verified translation can be reused when it already has
+        # explicit item boundaries and the new extraction preserves the source.
+        new_pos = {str(block["id"]): pos for pos, block in enumerate(new_blocks)}
+        revised_old_blocks = []
+        for old in old_doc_blocks:
+            oid = str(old["id"])
+            pos = new_pos.get(oid)
+            if (pos is None or oid not in old_verified_ids or old["kind"] != "paragraph"
+                    or new_blocks[pos]["kind"] != "list_item"):
+                revised_old_blocks.append(old)
+                continue
+            items = []
+            for index, block in enumerate(new_blocks[pos:], 1):
+                expected_id = oid if index == 1 else f"{oid}-L{index}"
+                if block["id"] != expected_id or block["kind"] != "list_item":
+                    break
+                items.append(block)
+            lines = [line.strip() for line in old_translations.get(oid, "").splitlines() if line.strip()]
+            matches = [re.fullmatch(r"[-*+]\s+(\S.*)", line) for line in lines]
+            source_tokens = r"\w+|[^\w\s]"
+            if (len(items) < 2 or len(items) != len(matches) or not all(matches) or
+                    re.findall(source_tokens, _BULLET_RE.sub(" ", old["text"])) !=
+                    re.findall(source_tokens, " ".join(block["text"] for block in items))):
+                revised_old_blocks.append(old)
+                continue
+            for item, match in zip(items, matches):
+                old_translations[str(item["id"])] = match.group(1)
+            revised_old_blocks.extend(items)
+            recovered_lists += 1
+        old_doc_blocks = revised_old_blocks
     available: dict[tuple[str, str], list[int]] = {}
     for i, block in enumerate(new_blocks):
         available.setdefault(key(block), []).append(i)
@@ -205,13 +274,10 @@ def upgrade_job(ledger: Ledger, job_id: str, document, chunks: list[dict], setti
             document.chapters.append("Retained prior material")
 
     translations: dict[str, str] = {}
-    for old_chunk in old_chunks:
-        for old_block in old_chunk["blocks"]:
-            old_id = str(old_block.get("id") or "")
-            new_id = old_to_new.get(old_id)
-            text = (old_chunk.get("translation") or {}).get(old_id)
-            if new_id and text is not None:
-                translations[new_id] = str(text)
+    for old_id, text in old_translations.items():
+        new_id = old_to_new.get(old_id)
+        if new_id:
+            translations[new_id] = text
 
     old_ids = {str(b.get("id")) for b in old_doc_blocks}
     changed_old = len(old_ids - matched_old)
@@ -251,7 +317,7 @@ def upgrade_job(ledger: Ledger, job_id: str, document, chunks: list[dict], setti
         "stable_blocks": len(matched_old), "changed_old_blocks": changed_old,
         "added_blocks": max(0, len(new_blocks) - len(old_doc_blocks) - len(retained)),
         "retained_blocks": retained, "inherited_translations": len(translations),
-        "queued_blocks": queued_blocks,
+        "queued_blocks": queued_blocks, "recovered_translated_lists": recovered_lists,
     }
     ledger.event(new_job_id, "incremental_upgrade", **report)
     return report
@@ -1141,6 +1207,8 @@ def _preserve_existing_export(final: Path, staging: Path, manifest: dict, enable
         rel = old.relative_to(final).as_posix()
         if rel == "manifest.json" or rel in generated:
             continue
+        if rel in old_hashes and sha256_file(old) == old_hashes[rel]:
+            continue
         target = staging / Path(rel)
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1517,7 +1585,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             for asset in assets
         ]
         manifest["asset_inventory"] = [
-            {k: a.get(k) for k in ("id", "file", "kind", "page", "chapter", "caption_block_id",
+            {k: a.get(k) for k in ("id", "file", "kind", "page", "bbox", "chapter", "caption_block_id",
                                    "anchor_block_id", "excluded", "excluded_reason", "fixed_from")}
             for a in assets
         ]

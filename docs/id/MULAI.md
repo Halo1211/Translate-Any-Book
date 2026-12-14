@@ -113,6 +113,14 @@ Terakhir, `tab coverage` memastikan tidak ada kalimat yang hilang (Extraction 10
 
 ## Jika ada masalah
 
+Jika rencana menandai halaman hasil pindai, pasang model OCR lokal. TAB dapat memakai MinerU, DeepSeek-OCR-2
+melalui Ollama, atau RapidOCR. Periksa angka dan halaman yang ditandai untuk ditinjau.
+[Panduan pemasangan OCR](../INSTALL.md#optional-local-ocr-and-layout-tools)
+
+Setelah ekspor, jalankan `tab audit-book` dan `tab coverage` untuk melihat laporan kelengkapan. Gunakan
+`tab upgrade` untuk memperbarui ekstraksi sambil memakai ulang terjemahan yang cocok. Jalankan `tab polish`
+untuk memeriksa kelancaran bahasa atau `tab corpus-run` untuk memproses satu folder buku.
+
 - TAB berhenti dan meminta keputusan Anda → `tab review` (lihat masalahnya), lalu `tab retry` (coba lagi) atau
   setujui sendiri dengan perintah yang ditampilkan.
 - Pesan yang tidak dimengerti → cari di [TROUBLESHOOTING.md](../TROUBLESHOOTING.md) (Ctrl + F).

@@ -1,5 +1,8 @@
 # Predecessor flowchart (historical)
 
+For the current workflow, including OCR, verified translation reuse, and book audit, see the
+[end-to-end diagram](END_TO_END_FLOWCHART.md).
+
 > Historical reference only: how the private predecessor project worked, kept to show what TAB replaced. For how TAB works, see [END_TO_END_FLOWCHART.md](END_TO_END_FLOWCHART.md).
 
 This is the **LEGACY** V17 book flow described by `legacy_audit.md`, not the current Translate Any Book pipeline. It shows the audited order, including the cost guard, per-chunk review, post-translation audit, and merge step.

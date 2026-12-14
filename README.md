@@ -40,9 +40,10 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["📖 <b>Your book</b><br/>PDF · EPUB · Word<br/>HTML · Markdown · TXT"]:::io
-    B["🧹 <b>Read &amp; tidy</b><br/>columns, tables, pictures<br/>page stamps removed"]:::step
+    B["🧹 <b>Read &amp; tidy</b><br/>columns · boxes · joined tables<br/>pictures and captions"]:::step
+    O["🔎 <b>Read scanned pages locally</b><br/>MinerU · DeepSeek-OCR-2 · RapidOCR"]:::step
     L["🧭 <b>Lead AI studies the book</b><br/>terms · style · names<br/>you approve it"]:::human
     C["✂️ <b>Split</b><br/>into small pieces"]:::step
     D["🤖 <b>Translate</b><br/>with your AI tool"]:::ai
@@ -52,14 +53,21 @@ flowchart LR
     G["🙋 <b>You decide</b><br/>tab review"]:::human
     H["✅ <b>Verified</b>"]:::ok
     I["📦 <b>Export</b><br/>Word · PDF · EPUB<br/>HTML · Obsidian"]:::io
-    J["📊 <b>Coverage</b><br/>proof nothing is missing"]:::ok
+    J["📊 <b>Book audit and coverage</b><br/>text · numbers · figures · boxes"]:::check
+    U["♻️ Upgrade extraction<br/>reuse verified translations"]:::step
+    P["✍️ Optional language polish"]:::ai
+    R["📚 Corpus run<br/>translate and audit multiple books"]:::step
 
     A --> B --> L --> C --> D --> E
+    B -. "scan, after start approval" .-> O --> C
     E -- "OK" --> H
     E -- "problem" --> F --> E
     F -. "learns" .-> M -. "next pieces" .-> D
     E -- "still unsure<br/>after 2 repairs" --> G --> H
     H --> I --> J
+    H -.-> P --> I
+    R --> B
+    U --> B
 
     classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
     classDef step fill:#6e7781,stroke:#424a53,color:#fff
@@ -81,8 +89,13 @@ flowchart LR
 5. **Repair and learn.** Only the wrong parts are sent back to be fixed, then checked again. A corrected term is
    remembered for the rest of the book (and, once you confirm it, for later books). If a problem is still there
    after two repairs, TAB stops that piece and asks **you**, instead of guessing.
-6. **Export.** The verified book is written in the formats you want. Layout tidying may never remove a word, and
-   `tab coverage` proves that every sentence of the original was translated.
+6. **Export and audit.** The verified book is written in the formats you want. Layout tidying must preserve every
+   word. `tab audit-book` checks the saved notes, crops, and source inventory. `tab coverage` compares the original
+   with extraction and verified translation and reports gaps.
+
+For scans, enable local OCR in [the installation guide](docs/INSTALL.md). Use `tab upgrade` when extraction improves,
+`tab polish` for optional language editing, and `tab corpus-run` to translate, audit, and optionally merge a folder
+of books.
 
 Everything is saved as it happens: you can stop at any moment and continue later with `tab resume`.
 The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/architecture](docs/architecture/END_TO_END_FLOWCHART.md).
@@ -92,8 +105,7 @@ The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/ar
 - **Checked, not just translated.** Every piece passes automatic checks (numbers, units, "do not", "at least / at
   most") and one or two independent AI reviewers. Problems are repaired and checked again; anything still unclear
   is shown to you instead of being guessed.
-- **Nothing silently lost.** `tab coverage` proves that every sentence of the original was read and translated
-  with the same numbers.
+- **Coverage reports.** `tab coverage` reports missing source text, untranslated blocks, and number differences.
 - **The book keeps its shape.** Two-column pages, broken sentences, lists, boxes, tables and pictures are repaired;
   pictures stay next to their text with translated captions; stamps printed on every page are removed.
 - **Your AI, your choice.** Claude Code, Codex, OpenCode, Hermes Agent, Ollama (fully on your computer), or any
@@ -165,9 +177,9 @@ decides disagreements. See [MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 
 ## Status
 
-TAB is an **alpha** release. It has been used on real books, with automated tests covering every module
-(`python -m pytest`), but expect rough edges and please report them. Always read important translations (medical,
-legal, technical) before relying on them: the checks reduce mistakes, they do not replace an expert reader.
+The first stable release is **0.1.0**. Its local smoke test covers three OCR engines, GPU layout detection, and
+Indonesian translation of the synthetic example through export and coverage. Review important translations with
+the appropriate subject expert.
 
 ## License
 

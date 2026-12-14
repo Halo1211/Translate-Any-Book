@@ -39,7 +39,7 @@ Run `tab review` to show items that need a human decision. Explain each finding 
 
 When the user is satisfied, run `tab export` and then `tab open` to show them the folder. The default export is Obsidian format (`export.formats`); `tab export --format docx,pdf` gives Word and PDF files. The user can choose Markdown, DOCX, PDF, EPUB, HTML, or TXT, split by book or chapter, and bilingual output. A normal export is blocked when the book gate has unresolved work. Do not bypass it. Only use `--allow-unverified` if the user explicitly asks after understanding that the output is marked as a draft.
 
-Run `tab coverage` to check source-to-extraction and extraction-to-translation coverage. Explain reported gaps rather than presenting a percentage as proof of correctness.
+Run `tab audit-book` to check the exported book and `tab coverage` for source-to-extraction and extraction-to-translation coverage. Explain reported gaps. Use `tab upgrade` to re-extract a saved job and report which verified translations can be reused. Discuss additional AI work before enabling whole-book `tab polish` or `tab corpus-run`.
 
 ## Lessons
 
@@ -52,6 +52,8 @@ Run `tab coverage` to check source-to-extraction and extraction-to-translation c
 - Never change `privacy.cloud_document_transfer` without the user's explicit yes.
 - Prefer a local provider when the user requires that book text stay on the computer. Verify that all routed roles are local; a local translator with a cloud reviewer still sends text online.
 - TAB has no telemetry. The AI tools the user picks have their own privacy rules; mention that when choosing them.
+- Download OCR weights during explicit setup. Use installed local engines for scans. TAB disables MinerU telemetry
+  before startup. For Ollama, select a local model and set `OLLAMA_NO_CLOUD=1` on the server.
 
 ## Exit codes
 

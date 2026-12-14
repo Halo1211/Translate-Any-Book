@@ -17,6 +17,9 @@ pytest -q
 
 ## Changes and tests
 
+- Cover fixes through a normal command or a directly tested package entry point. Use the synthetic PDF to verify
+  OCR, crop placement, and whole-book export when changing those paths.
+
 - Never put real book text in tests. Use synthetic text and synthetic documents only.
 - Every bug fix should include a regression test that would have caught the bug.
 - Keep language packs in `src/translate_any_book/langpacks/*.yaml`.

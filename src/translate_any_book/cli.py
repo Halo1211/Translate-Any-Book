@@ -99,6 +99,7 @@ def cmd_doctor(args):
             print(f"            package/model: {package} / {model_name}")
     print(f"Recommended OCR: {ocr_engines['recommended']} ({ocr_engines['reason']})")
     print("RapidOCR English/Latin setup (recommended):")
+    print("  Install the local English model and dictionary as described in docs/INSTALL.md.")
     print(f"  {rapidocr_command}")
     print("MinerU 4 local setup (download models before use):")
     for command in mineru_commands:
@@ -288,7 +289,7 @@ def _find_book(name: str, s) -> Path:
                 return folder / p
     folders = " or ".join(str(f) for f in _books_folders(s))
     raise SystemExit(f"Book file not found: {name}\nPut the book in {folders} and type only its name, or give the "
-                     "full path in quotes, for example: tab plan \"local-home\\Downloads\\My Book.pdf\"")
+                     "path in quotes, for example: tab plan \"books/My Book.pdf\"")
 
 
 def _prepare(args, s):
@@ -611,6 +612,9 @@ def cmd_analyze(args):
     from .prompts import lang_label
     from .providers import is_local_kind, make, parse_json
     s = _settings(args)
+    book_path = _find_book(args.book, s)
+    s = _effective_for_book(s, book_path)
+    args.book = str(book_path)
     doc, _chunks, _est = _prepare(args, s)
     if args.approve:
         try:
@@ -634,6 +638,9 @@ def cmd_analyze(args):
         return EXIT_CONFIG
     pid, model = config.split_route(route)
     pcfg = s.data["providers"].get(pid) or {}
+    if not pcfg or not pcfg.get("enabled", True):
+        print(f"The analysis provider '{pid}' is not configured or is disabled.", file=sys.stderr)
+        return EXIT_CONFIG
     if not is_local_kind(pcfg) and s.data["privacy"].get("cloud_document_transfer") is not True:
         print(f"The analysis would send a sample of the book to {pid}, an online AI, but sending book text online is "
               "not allowed (privacy.cloud_document_transfer). Allow it with tab setup, or choose a local AI.",
@@ -984,7 +991,15 @@ def cmd_upgrade(args):
     if s.data["budget"].get("confirm_before_start", True) and not args.yes:
         if not _confirm_start(args, s, current, estimate_result):
             return EXIT_PAUSED
-    report = upgrade_job(db, jid, current, chunks, s, allow_retranslate=args.allow_retranslate)
+    repaired = {}
+    if current.format == "pdf" and s.data["extraction"].get("repair_continuations", False):
+        from .prepare import repair_continuations
+        cache_path = s.workspace / "continuation-decisions" / f"{current.source_sha256}.json"
+        repaired = repair_continuations(current, _continuation_reviewers(s), cache_path)
+    report = upgrade_job(db, jid, current, chunks, s, allow_retranslate=args.allow_retranslate,
+                         verified_continuations=repaired.get("applied", ()))
+    if repaired:
+        report["continuation_repair"] = repaired
     if report.get("paused"):
         out(args, report, f"Upgrade paused: {report['changed_old_blocks']} old block(s) changed; "
                           f"approve this with --allow-retranslate (threshold {report['threshold']}).")
@@ -1277,16 +1292,20 @@ def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
     from .enrich import coverage_report
     from .layout_team import audit_export_assets, audit_finished_note, audit_markdown
     from .prepare import load_document
-    from .safeio import atomic_write_json, atomic_write_text
+    from .safeio import atomic_write_json, atomic_write_text, sha256_file
 
     job = db.job(jid)
     doc = load_document(s.workspace / "jobs" / jid / "document.json")
+    source_problem = "prepared document unavailable"
     if doc is None and job.get("source_path"):
         from .extraction import extract
-        doc = extract(job["source_path"])
+        try:
+            doc = extract(job["source_path"])
+        except (OSError, ValueError, RuntimeError) as exc:
+            source_problem = f"could not read original source ({type(exc).__name__})"
     coverage = coverage_report(db, jid, doc,
                                image_gap_review=s.data.get("export", {}).get("image_gap_review", True)) if doc else {
-                                   "source_problem": "prepared document unavailable"}
+                                   "source_problem": source_problem}
     vault = vault or _latest_export(db, jid)
     manifest = {}
     layout_findings, asset_report = [], None
@@ -1298,6 +1317,7 @@ def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
             manifest = json.loads((vault / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             manifest = {}
+        generated_hashes = manifest.setdefault("generated_hashes", {})
         if doc:
             source_inventory = _source_visual_inventory(doc, manifest.get("asset_inventory") or [])
         for note in sorted(vault.rglob("*.md")):
@@ -1317,7 +1337,9 @@ def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
                                f"- Findings: {asset_report['unresolved']}", ""]
                 asset_lines.extend(f"- {f['rule_id']}: {f.get('asset') or f.get('asset_id')}: {f['detail']}"
                                    for f in asset_report["findings"])
-                atomic_write_text(vault / "00 - Asset audit.md", "\n".join(asset_lines) + "\n")
+                asset_path = vault / "00 - Asset audit.md"
+                atomic_write_text(asset_path, "\n".join(asset_lines) + "\n")
+                generated_hashes[asset_path.name] = sha256_file(asset_path)
         visual_path = vault / "00 - Visual check.md"
         if visual_path.is_file():
             visual_findings = max(0, len(re.findall(r"(?m)^- .+?:", visual_path.read_text(encoding="utf-8"))) - 1)
@@ -1373,17 +1395,21 @@ def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
             lines += ["", "## Source coverage gaps", ""]
             lines.extend(f"- page {m.get('page') or '?'}: {m.get('sentence')}" for m in coverage["missing"])
         atomic_write_text(report_path, "\n".join(lines) + "\n")
+        generated_hashes[report_path.name] = sha256_file(report_path)
         manifest["book_audit"] = {"report": report_path.name, "passed": report["gate"]["passed"],
                                   "failures": failures}
         if failures and report["gate"]["enforced"]:
             manifest["status"] = "unverified"
             index_path = vault / "00 - Index.md"
             if index_path.is_file():
+                generated = generated_hashes.get(index_path.name) == sha256_file(index_path)
                 index = index_path.read_text(encoding="utf-8")
                 index = index.replace("Status: **reviewed**", "Status: **unverified**")
                 if "Whole-book audit has unresolved findings" not in index:
                     index += "\n> [!warning] Whole-book audit has unresolved findings. See `00 - Book audit.md`.\n"
                 atomic_write_text(index_path, index)
+                if generated:
+                    generated_hashes[index_path.name] = sha256_file(index_path)
         atomic_write_json(vault / "manifest.json", manifest)
     else:
         atomic_write_json(report_path, report)

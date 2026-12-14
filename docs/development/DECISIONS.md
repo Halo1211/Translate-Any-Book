@@ -1,4 +1,10 @@
 # Decisions
+
+- Layout repair preserves translated words. Export audits flag unresolved text, box, or asset gaps.
+- OCR junk is reported rather than translated. The original page remains available for review.
+- New MinerU servers start with telemetry disabled. Installed local OCR and layout weights are used for inference.
+- DeepSeek-OCR models use their short task prompt. A second OCR read can recover an unreadable page and report disagreements.
+- A loopback Ollama route verifies model metadata before sending a book excerpt or image.
 - 2026-12-14: MASTER_DEVELOPMENT.md is treated as guidance, not absolute (user instruction).
 - 2026-12-14: The legacy project folder is never modified; source-only snapshot copied to private/legacy_snapshot (excludes books, state, work, vault, venvs, images, PDFs).
 - 2026-12-14: OpenCode workers are allowed, any model (user instruction).

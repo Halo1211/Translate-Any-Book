@@ -24,6 +24,7 @@ import importlib
 import re
 import zlib
 from collections import Counter
+from pathlib import Path
 
 from .providers import ProviderError
 
@@ -285,12 +286,31 @@ def rapidocr_package_info() -> dict:
         return {"installed": False, "package": None, "model": None}
 
 
+def _rapidocr_latin_options(module, typings):
+    models = Path(module.__file__).resolve().parent / "models"
+    local_files = {
+        "Det.model_path": models / "ch_PP-OCRv4_det_infer.onnx",
+        "Cls.model_path": models / "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+        "Rec.model_path": models / "en_PP-OCRv4_rec_infer.onnx",
+        "Rec.rec_keys_path": models / "en_dict.txt",
+    }
+    if not all(path.is_file() for path in local_files.values()):
+        raise FileNotFoundError("RapidOCR Latin models must be installed locally before inference")
+    return {
+        **{key: str(path) for key, path in local_files.items()},
+        "Det.ocr_version": typings.OCRVersion.PPOCRV4,
+        "Cls.ocr_version": typings.OCRVersion.PPOCRV4,
+        "Rec.ocr_version": typings.OCRVersion.PPOCRV4,
+        "Rec.lang_type": typings.LangRec.EN,
+    }
+
+
 def _rapidocr_instance():
     """Create RapidOCR v3 with its Latin recognizer, falling back to the old package."""
     try:
         module = importlib.import_module("rapidocr")
         typings = importlib.import_module("rapidocr.utils.typings")
-        engine = module.RapidOCR(params={"Rec.lang_type": typings.LangRec.EN})
+        engine = module.RapidOCR(params=_rapidocr_latin_options(module, typings))
         package = "rapidocr"
     except Exception:  # noqa: BLE001 - v3 is optional and its runtime may be incomplete
         try:

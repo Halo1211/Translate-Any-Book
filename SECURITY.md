@@ -6,6 +6,9 @@ TAB is designed to run on the user's computer. Its web dashboard binds to `127.0
 
 These controls reduce risk but do not make untrusted files, third-party providers, or the user's computer risk-free. A cloud provider receives book text when selected and authorized. Check its own data handling terms.
 
+OCR uses installed local models. TAB disables MinerU telemetry before startup and checks for cloud aliases on
+loopback Ollama routes before sending document text or images. Install OCR and layout weights during setup.
+
 ## Report a vulnerability
 
 Open a **private GitHub security advisory** for the repository. Include steps to reproduce and the affected version. Avoid posting exploit details or private book contents in a public issue.

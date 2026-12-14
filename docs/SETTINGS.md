@@ -86,6 +86,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `providers.<id>.kind` | Which AI tool or service this entry is: claude_code, codex, opencode, hermes, gemini_cli, ollama, openai_compatible, anthropic_api, gemini_api and more. Run `tab providers` to see them all. | `(required)` | `opencode` |
 | `providers.<id>.enabled` | Switch this AI tool on or off. TAB never uses a tool that is switched off. | `false` | `true` |
 | `providers.<id>.endpoint` | Web address of an AI server, only for server-based tools (Ollama, LM Studio, OpenRouter...). Addresses starting with http://127.0.0.1 stay on your own computer. | `depends on the tool` | `http://127.0.0.1:11434` |
+| `providers.<id>.think` | Optional Ollama reasoning control. Set false when reasoning uses the output budget before the model returns its answer. | `null (model default)` | `false` |
 | `providers.<id>.api_key_env` | The NAME of the environment variable that holds your API key (not the key itself). Keys are never stored in the settings file. | `null` | `OPENROUTER_API_KEY` |
 | `providers.<id>.preset` | A known online service, so you do not have to type its address: openai, openrouter, opencode_go, deepseek, mistral, groq, together, fireworks, xai, lm_studio, llama_cpp, vllm, localai. | `null` | `openrouter` |
 | `providers.<id>.executable` | Full path to the tool's program, only needed if TAB cannot find it by itself. | `found automatically` | `C:/Tools/opencode.exe` |

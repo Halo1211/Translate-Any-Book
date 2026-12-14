@@ -1,5 +1,8 @@
 # State and recovery
 
+Use `tab upgrade` when a saved job needs newer extraction. It reuses matching verified blocks and preserves the
+old job. Re-export keeps user-edited notes and writes a separate candidate when generated content changes.
+
 In short: **everything is saved as it happens.** Stop with Ctrl+C, `tab pause` or the dashboard, or lose power: `tab resume` continues exactly where it stopped, and nothing finished is done (or paid for) twice.
 
 TAB keeps job and chunk progress in a SQLite ledger so completed work can be resumed. A lease prevents two schedulers from working the same job at once; a repeated job request for the same source hash and target language reuses the existing non-cancelled job. Export is written to a staging directory and moved into place only after files are complete. This state diagram shows deterministic state transitions; AI calls are separate ledger tasks.

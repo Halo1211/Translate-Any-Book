@@ -1,5 +1,8 @@
 # Review tribunal rules
 
+`tab retry` can revisit outstanding book findings. The independent reviewers recheck modified text, and findings
+that require a human decision remain visible in `tab review`.
+
 Colours: 🟪 AI · 🟨 checks and decisions · 🟥 your decision · 🟩 done · ⬜ bookkeeping.
 
 Each chunk is checked deterministically and then sent to one or two independent reviewers. Reviewers do not see each other's verdicts. If a judge is configured and reviewer findings exist, the judge classifies findings; deterministic critical/high findings cannot be dismissed. Otherwise TAB applies its policy rules and either passes, repairs, or blocks the chunk for a person.

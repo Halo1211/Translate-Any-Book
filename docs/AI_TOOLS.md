@@ -152,6 +152,9 @@ No account is needed for local models. Ollama must be **running** when TAB works
 
 ## Other tools
 
+For scanned pages, choose among MinerU on a capable GPU, DeepSeek-OCR-2 with Ollama, or RapidOCR on CPU.
+Check the available engines with `tab doctor`. [Local OCR model setup](INSTALL.md#optional-local-ocr-and-layout-tools)
+
 TAB also has adapters for these tools. They may work, but they have **not been tested with TAB yet**
 (`tab doctor` marks them *may work, not tested with TAB yet*):
 
