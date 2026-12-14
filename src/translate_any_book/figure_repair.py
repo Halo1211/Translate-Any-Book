@@ -35,9 +35,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import re
+import subprocess
 import tempfile
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
@@ -795,6 +798,72 @@ def detect_layout(page_png, model=None):
     return boxes
 
 
+def _layout_detections(page, config: dict | None = None) -> list[tuple[pymupdf.Rect, str, float]]:
+    """Run the OCR-environment helper and translate pixel detections to PDF points."""
+    config = config or {}
+    if not config.get("enabled"):
+        return []
+    try:
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        with tempfile.TemporaryDirectory(prefix="tab-layout-") as work:
+            image = Path(work) / "page.png"
+            pix.save(str(image))
+            root = Path(__file__).resolve().parents[2]
+            default_python = root / ".venv-ocr" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            python = str(config.get("python") or (default_python if default_python.is_file() else os.sys.executable))
+            helper = Path(__file__).with_name("helpers") / "doclayout_runner.py"
+            device = str(config.get("device") or "auto")
+            if device == "auto":
+                from .hardware import scan
+                gpu_gb = max((float(g.get("vram_gb") or 0) for g in scan().get("gpus", [])), default=0)
+                device = "cuda" if gpu_gb >= 8 else "cpu"
+            run = subprocess.run(
+                [python, str(helper), "--image", str(image), "--device", device,
+                 "--conf", str(float(config.get("conf", 0.25)))],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+                env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+                creationflags=0x08000000 if os.name == "nt" else 0,
+            )
+            if run.returncode:
+                detail = (run.stderr or run.stdout or "").strip()[-300:]
+                warnings.warn(
+                    "DocLayout-YOLO helper is unavailable; continuing with the legacy plugin and local heuristics"
+                    + (f": {detail}" if detail else ""),
+                    RuntimeWarning,
+                )
+                return []
+            raw = json.loads(run.stdout)
+        if isinstance(raw, dict):
+            raw = raw.get("boxes") or raw.get("detections") or []
+        result = []
+        sx, sy = page.rect.width / max(pix.width, 1), page.rect.height / max(pix.height, 1)
+        for item in raw or []:
+            if not isinstance(item, dict):
+                continue
+            coords = item.get("bbox") or item.get("box") or item.get("rect")
+            try:
+                x0, y0, x1, y1 = [float(v) for v in coords[:4]]
+                rect = pymupdf.Rect(x0 * sx, y0 * sy, x1 * sx, y1 * sy) & page.rect
+                label = str(item.get("label") or item.get("class") or item.get("name") or "").casefold()
+                conf = float(item.get("conf", item.get("confidence", 1.0)))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if (rect.is_empty or rect.width * rect.height < MIN_FIGURE_AREA * page.rect.get_area()
+                    or min(rect.width, rect.height) < MIN_FIGURE_SIDE or conf < float(config.get("conf", 0.25))):
+                continue
+            if label and not any(word in label for word in ("figure", "table", "image", "picture", "chart", "diagram")):
+                continue
+            result.append((rect, label or "figure", conf))
+        return result
+    except Exception as exc:
+        warnings.warn(
+            f"DocLayout-YOLO helper could not run ({type(exc).__name__}: {exc}); "
+            "continuing with the legacy plugin and local heuristics",
+            RuntimeWarning,
+        )
+        return []
+
+
 def _plugin_boxes(page) -> list[pymupdf.Rect]:
     try:
         png = page.get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False).tobytes("png")
@@ -987,9 +1056,12 @@ def _anchor_above(blocks: list, page_no: int, rect, geometry) -> str | None:
     return _field(first[1], "id") if first is not None else None
 
 
-def _uncovered_pictures(page, layout: _Layout, entries, page_no: int) -> list[pymupdf.Rect]:
+def _uncovered_pictures(page, layout: _Layout, entries, page_no: int,
+                        detected: list[tuple[pymupdf.Rect, str, float]] | None = None) -> list[pymupdf.Rect]:
     """Ink components / plugin boxes on a raster page that no entry covers yet."""
     components = _ink_components(page, layout.words)
+    if len(components) < 2:
+        components = [rect for rect, _label, _conf in (detected or [])]
     if len(components) < 2:
         plugin = _plugin_boxes(page)
         if len(plugin) >= 2:
@@ -1316,7 +1388,8 @@ def _split_side_by_side(entry, page, layout: _Layout, captions, asset_dir: Path,
 
 
 def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions,
-                        asset_dir: Path, report: list, entries: list = ()) -> list[dict]:
+                        asset_dir: Path, report: list, entries: list = (),
+                        detected: list[tuple[pymupdf.Rect, str, float]] | None = None) -> list[dict]:
     """Turn a full-page raster entry into caption-anchored / component crops.
 
     ``entries`` is the complete manifest (plus anything already created here):
@@ -1376,6 +1449,8 @@ def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions
 
     components = _ink_components(page, layout.words)
     if len(components) < 2:
+        components = [rect for rect, _label, _conf in (detected or [])]
+    if len(components) < 2:
         plugin = _plugin_boxes(page)
         if len(plugin) >= 2:
             components = plugin
@@ -1413,7 +1488,7 @@ def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions
 # --------------------------------------------------------------------------- #
 
 
-def repair_assets(source_pdf, doc, manifest, asset_dir):
+def repair_assets(source_pdf, doc, manifest, asset_dir, *, layout_detector: dict | None = None):
     """Repair picture entries of *manifest* using the PDF as the only source.
 
     Parameters
@@ -1445,6 +1520,10 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
 
     with pymupdf.open(str(source_pdf)) as pdf:
         layouts = _build_layouts(pdf)
+        detected_by_page = {
+            page_no: _layout_detections(pdf.load_page(page_no - 1), layout_detector)
+            for page_no in range(1, pdf.page_count + 1)
+        } if (layout_detector or {}).get("enabled") else {}
         geometry_by_page: dict[int, dict] = {}
         for page_no in range(1, pdf.page_count + 1):
             geometry_by_page[page_no] = _block_geometry(blocks, pdf.load_page(page_no - 1), page_no)
@@ -1479,7 +1558,7 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
             captions = _caption_blocks(blocks, page_no, geometry_by_page[page_no], layouts[page_no])
             expanded.extend(_expand_raster_page(
                 entry, page, layouts[page_no], blocks, geometry_by_page[page_no],
-                captions, asset_dir, report, entries + expanded,
+                captions, asset_dir, report, entries + expanded, detected_by_page.get(page_no),
             ))
         entries = expanded
 
@@ -1534,7 +1613,8 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
             # text layer, so without this pass an uncaptioned diagram is lost
             # (finding 53).
             index = 0
-            for component in _uncovered_pictures(page, layout, entries, page_no):
+            for component in _uncovered_pictures(
+                    page, layout, entries, page_no, detected_by_page.get(page_no)):
                 index += 1
                 chapter = _chapter_for_page(blocks, page_no)
                 name, digest, width, height = _write_crop(
@@ -1565,6 +1645,46 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
                 entries.append(new_entry)
                 _report(report, R_ORPHAN, new_entry, page_no,
                         detail="picture on a raster page had no entry; crop added")
+
+        # 2b. DocLayout detections can find vector-only figures/tables and
+        # cropped pictures on ordinary pages.  Existing assets still win on
+        # overlap; the original page/text is never altered.
+        for page_no, detections in detected_by_page.items():
+            page = pdf.load_page(page_no - 1)
+            for index, (rect, label, _confidence) in enumerate(detections, 1):
+                if any(_entry_page(entry) == page_no and not _is_dropped(entry)
+                       and _entry_rect(entry) is not None
+                       and _overlap_ratio(_entry_rect(entry), rect) > 0.4 for entry in entries):
+                    continue
+                chapter = _chapter_for_page(blocks, page_no)
+                name, digest, width, height = _write_crop(
+                    page, rect, asset_dir, f"p{page_no:04d}-layout-{index}.png")
+                caption, _cap_rect = _caption_below(page_no, rect, blocks, geometry_by_page[page_no])
+                caption_id = _field(caption, "id") if caption is not None else None
+                if caption_id and not (is_figure_caption(_block_text(caption)) or
+                                       is_table_caption(_block_text(caption))):
+                    caption_id = None
+                kind = "table_image" if "table" in label else "image"
+                new_entry = {
+                    "id": _new_id(entries, chapter, page_no),
+                    "kind": kind,
+                    "chapter": chapter,
+                    "page": page_no,
+                    "bbox": [round(float(v), 3) for v in rect],
+                    "file": name,
+                    "sha256": digest,
+                    "width": int(width),
+                    "height": int(height),
+                    "caption_block_id": caption_id,
+                    "anchor_block_id": caption_id or _anchor_above(
+                        blocks, page_no, rect, geometry_by_page[page_no]),
+                    "caption": _block_text(caption) if caption_id and caption else None,
+                    "duplicates": 0,
+                    "layout_detector": {"label": label, "confidence": _confidence},
+                }
+                entries.append(new_entry)
+                _report(report, R_ORPHAN, new_entry, page_no,
+                        detail=f"uncovered {label} detected by local DocLayout-YOLO")
 
         # 3. Raster pictures that no entry covers: add them before their caption.
         for page_no in range(1, pdf.page_count + 1):

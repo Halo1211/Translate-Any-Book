@@ -1,42 +1,59 @@
-"""Standalone DocLayout-YOLO runner. Runs inside the separate OCR environment (.venv-ocr), never imports TAB.
+"""Subprocess entry point for optional DocLayout-YOLO inference.
 
-usage: python doclayout_runner.py <request.json> <answer.json>
-request: {"images": ["p0001.png", ...], "device": "cuda:0" | "cpu", "conf": 0.25, "imgsz": 1024}
-answer:  {"model": "...", "device": "...", "pages": {"p0001.png": [[label, conf, [x0, y0, x1, y1]], ...]}}
-Coordinates are pixels of the given image.
+The script prints only a JSON array to stdout; diagnostics go to stderr.  It
+expects model weights already installed locally and disables hub downloads.
 """
+from __future__ import annotations
+
+import argparse
 import json
+import os
 import sys
 
-REPO, WEIGHTS = "juliozhao/DocLayout-YOLO-DocStructBench", "doclayout_yolo_docstructbench_imgsz1024.pt"
+
+def detect(image: str, *, device: str = "cpu", conf: float = 0.25) -> list[dict]:
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    import doclayout_yolo
+
+    detector = getattr(doclayout_yolo, "YOLOv10", None)
+    if detector is None:
+        raise RuntimeError("doclayout_yolo does not expose YOLOv10")
+    # Do not let the package fetch weights. It must find the default weights
+    # in its local cache/current installation.
+    model = detector("doclayout_yolo_docstructbench_imgsz1024.pt")
+    predictions = model.predict(image, imgsz=1024, conf=conf, device=device, verbose=False)
+    out = []
+    for prediction in predictions or []:
+        boxes = getattr(prediction, "boxes", None)
+        names = getattr(prediction, "names", None) or getattr(model, "names", {}) or {}
+        if boxes is None:
+            continue
+        xyxy = getattr(boxes, "xyxy", [])
+        cls = getattr(boxes, "cls", [])
+        scores = getattr(boxes, "conf", [])
+        for i, box in enumerate(xyxy):
+            values = box.tolist() if hasattr(box, "tolist") else list(box)
+            class_id = int(cls[i].item() if hasattr(cls[i], "item") else cls[i]) if i < len(cls) else -1
+            score = float(scores[i].item() if hasattr(scores[i], "item") else scores[i]) if i < len(scores) else 1.0
+            label = str(names.get(class_id, class_id)) if isinstance(names, dict) else str(class_id)
+            out.append({"bbox": [float(v) for v in values[:4]], "label": label, "conf": score})
+    return out
 
 
-def main() -> int:
-    req = json.load(open(sys.argv[1], encoding="utf-8"))
-    from doclayout_yolo import YOLOv10
-    from huggingface_hub import hf_hub_download
-    device = req.get("device") or "cpu"
-    if device.startswith("cuda"):
-        try:
-            import torch
-            if not torch.cuda.is_available():
-                device = "cpu"
-        except Exception:  # noqa: BLE001
-            device = "cpu"
-    model = YOLOv10(hf_hub_download(REPO, WEIGHTS))
-    images = list(req.get("images") or [])
-    pages = {}
-    for k in range(0, len(images), 8):
-        batch = images[k:k + 8]
-        results = model.predict(batch, imgsz=int(req.get("imgsz", 1024)), conf=float(req.get("conf", 0.25)),
-                                device=device, verbose=False)
-        for path, r in zip(batch, results):
-            pages[path] = [[r.names[int(c)], round(float(s), 3), [round(float(v), 1) for v in b]]
-                           for c, s, b in zip(r.boxes.cls, r.boxes.conf, r.boxes.xyxy.tolist())]
-    json.dump({"model": f"{REPO}/{WEIGHTS}", "device": device, "pages": pages},
-              open(sys.argv[2], "w", encoding="utf-8"))
-    return 0
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu")
+    parser.add_argument("--conf", type=float, default=0.25)
+    args = parser.parse_args(argv)
+    try:
+        print(json.dumps(detect(args.image, device=args.device, conf=args.conf)))
+        return 0
+    except Exception as exc:
+        print(f"doclayout_yolo unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

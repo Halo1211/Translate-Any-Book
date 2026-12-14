@@ -623,7 +623,8 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
                 src_head, src_notes = split_caption(cap_src)
                 ch["blocks"].append({"id": a["id"], "kind": "image", "text": cap, "source": src_head, "level": 0,
                                      "page": a.get("page"), "verified": verified,
-                                     "image_path": str((asset_dir or Path(".")) / a["file"])})
+                                     "image_path": str((asset_dir or Path(".")) / a["file"]),
+                                     "figure_text": a.get("figure_text")})
                 if cap:
                     ch["blocks"].append({"id": f"{a['id']}-cap", "kind": "caption", "text": cap,
                                          "source": src_head, "level": 0, "page": a.get("page"),
@@ -672,6 +673,10 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     """Whole-book gate + atomic Markdown/Obsidian export. Unverified chunks are exported only when allowed and are
     clearly marked."""
     job = ledger.job(job_id)
+    try:
+        extraction_cfg = json.loads(job.get("settings_json") or "{}").get("extraction", {})
+    except (TypeError, ValueError):
+        extraction_cfg = {}
     chunks = ledger.chunks(job_id)
     counts = ledger.counts(job_id)
     complete = all(c["state"] in DONE_STATES for c in chunks)
@@ -710,11 +715,45 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             assets = [a for a in assets if a.get("chapter") in job_chapters]
             if src.suffix.lower() == ".pdf":
                 from .figure_repair import repair_assets
-                assets, _frep = repair_assets(src, doc, assets, staging / "assets")
+                assets, _frep = repair_assets(
+                    src, doc, assets, staging / "assets",
+                    layout_detector=extraction_cfg.get("layout_detector"),
+                )
             from .crop_team import run_crop_team
             crep = run_crop_team(src, assets, staging / "assets", ai=crop_ai)
             crop_report = {"checked": crep["checked"], "counts": crep["counts"], "applied": crep["applied"],
                            "ai_error": crep["ai_error"]}
+            ocr_cfg = extraction_cfg.get("ocr") or {}
+            if ocr_cfg.get("figure_text"):
+                figure_text_report = {"enabled": True, "read": 0, "warnings": []}
+                if ocr_cfg.get("model"):
+                    from . import ocr_engines, ocr_quality
+                    try:
+                        local_provider = ocr_engines._LocalOllamaProvider(
+                            ocr_cfg.get("endpoint", "http://127.0.0.1:11434"))
+                    except Exception as exc:
+                        local_provider = None
+                        figure_text_report["warnings"].append(str(exc))
+                    if local_provider:
+                        for asset in assets:
+                            if asset.get("excluded") or asset.get("drop") or not asset.get("file"):
+                                continue
+                            image_path = staging / "assets" / asset["file"]
+                            try:
+                                found = ocr_quality.figure_text(
+                                    image_path, local_provider, ocr_cfg["model"],
+                                    120,
+                                )
+                                if found.get("text"):
+                                    asset["figure_text"] = found["text"]
+                                    figure_text_report["read"] += 1
+                            except Exception as exc:
+                                figure_text_report["warnings"].append(
+                                    f"{asset.get('id')}: {type(exc).__name__}: {exc}")
+                else:
+                    figure_text_report["warnings"].append(
+                        "Set extraction.ocr.model to a local Ollama vision model to read figure text")
+                crop_report["figure_text"] = figure_text_report
             assets = [a for a in assets if not (a.get("excluded") or a.get("drop"))]
         except Exception as e:  # noqa: BLE001 - figures must never block the text export
             ledger.event(job_id, "assets_failed", error=str(e)[:300])
@@ -853,6 +892,11 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 head, notes = split_caption(cap)
                 lines.append(f"![[assets/{a['file']}]]" + (f"\n*{head}*" if head else "")
                              + "".join(f"\n- {n}" for n in notes))
+                if a.get("figure_text"):
+                    from .ocr_quality import render_figure_text
+                    callout = render_figure_text(a["figure_text"])
+                    if callout:
+                        lines.append(callout)
                 if bilingual:
                     src_head, src_notes = split_caption(book_src.get(cap_id, ""))
                     if src_head.strip():
