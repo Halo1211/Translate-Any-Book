@@ -229,6 +229,43 @@ def _untranslated(text: str, src_fw: list, tgt_fw: list) -> bool:
     return len(words) >= 6 and src_hits >= 3 and src_hits > tgt_hits
 
 
+def _table_cells(text: str) -> list[list[str]]:
+    """Split our escaped-pipe table representation without breaking literal pipes."""
+    rows = []
+    for line in (text or "").splitlines():
+        cells, buf, escaped = [], [], False
+        for ch in line:
+            if escaped:
+                buf.append(ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "|":
+                cells.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        if escaped:
+            buf.append("\\")
+        cells.append("".join(buf).strip())
+        rows.append(cells)
+    return rows
+
+
+_DOSE_ONLY_DISQUALIFIERS = {
+    "give", "take", "use", "administer", "dose", "daily", "every", "for", "the", "of", "and",
+    "with", "without", "do", "not", "may", "must", "should", "avoid", "patient", "patients",
+}
+
+
+def _dose_only_cell(text: str) -> bool:
+    """A structured drug/dose value is not prose, but its numbers and units remain checked."""
+    if not _DOSE_RE.search(_normalize_text(text)):
+        return False
+    words = {w.casefold() for w in re.findall(r"[A-Za-z]+", text)}
+    return not (words & _DOSE_ONLY_DISQUALIFIERS)
+
+
 _UNIT_GROUP = {
     "mg": "mg",
     "mcg": "mcg", "µg": "mcg", "μg": "mcg", "ug": "mcg",
@@ -532,7 +569,21 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
     # 6. untranslated source-language text
     src_fw = src_pack.get("function_words")
     tgt_fw = tgt_pack.get("function_words")
-    if src_fw and tgt_fw and _untranslated(draft, src_fw, tgt_fw):
+    untranslated = False
+    if src_fw and tgt_fw and block.get("kind") == "table":
+        src_rows, draft_rows = _table_cells(src), _table_cells(draft)
+        for r, source_row in enumerate(src_rows):
+            draft_row = draft_rows[r] if r < len(draft_rows) else []
+            for col, source_cell in enumerate(source_row):
+                draft_cell = draft_row[col] if col < len(draft_row) else ""
+                if not _dose_only_cell(source_cell) and _untranslated(draft_cell, src_fw, tgt_fw):
+                    untranslated = True
+                    break
+            if untranslated:
+                break
+    elif src_fw and tgt_fw:
+        untranslated = _untranslated(draft, src_fw, tgt_fw)
+    if untranslated:
         out.append({"severity": "high", "problem": "untranslated source-language text remains",
                     "fix": "translate the remaining text"})
 

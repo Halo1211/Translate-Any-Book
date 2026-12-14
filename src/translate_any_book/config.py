@@ -57,7 +57,8 @@ DEFAULTS: dict = {
                            "repair_reading_order": True}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
                "layout_fix": True, "highlight": True, "audit_emphasis": True, "figure_audit": True,
-               "typography": True, "summary": False, "visual_check": False, "render_colspan": True,
+               "typography": True, "summary": False, "polish_all": False,
+               "visual_check": False, "render_colspan": True,
                "caption_alignment": True, "preserve_user_edits": True,
                "audit_book_gate": True, "image_gap_review": True, "output_checks": True,
                "finished_note_audit": True, "crop_recheck": True, "note_second_opinion": False,
@@ -69,6 +70,7 @@ DEFAULTS: dict = {
     "corpus": {"enabled": False, "max_workers": 1, "reference_patterns": [], "auto_merge": True},
     "merge": {"semantic_enabled": False},
     "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all",
+                "audit_repair_enabled": False, "audit_repair_max": 5, "polish_all_enabled": False,
                 "book_repair_pass": True},
     "budget": {"max_ai_calls_per_book": None, "max_usd_per_book": None, "confirm_before_start": True},
     "privacy": {"cloud_document_transfer": False, "telemetry": False},
@@ -219,15 +221,22 @@ def _type_problems(d: dict) -> list[str]:
     ):
         errs.append("extraction.glyph_vocabulary must be a list of non-empty words")
     for key in ("bilingual", "figures", "layout_fix", "highlight", "audit_emphasis", "figure_audit",
-                "typography", "summary", "visual_check", "render_colspan",
-                "caption_alignment", "preserve_user_edits", "audit_book_gate", "image_gap_review", "output_checks",
-                "finished_note_audit", "crop_recheck", "note_second_opinion"):
+                "typography", "summary", "polish_all", "visual_check", "render_colspan",
+                "caption_alignment", "preserve_user_edits", "audit_book_gate", "image_gap_review",
+                "output_checks", "finished_note_audit", "crop_recheck", "note_second_opinion"):
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"export.{key} must be true or false (got {v!r})")
     v = sec("export").get("note_check_sample")
     if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
         errs.append("export.note_check_sample must be a whole number of at least 1")
+    for key in ("audit_repair_enabled", "polish_all_enabled"):
+        v = sec("quality").get(key)
+        if v is not None and not isinstance(v, bool):
+            errs.append(f"quality.{key} must be true or false (got {v!r})")
+    v = sec("quality").get("audit_repair_max")
+    if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
+        errs.append("quality.audit_repair_max must be a whole number of at least 1")
     ex = sec("extraction")
     if ex.get("layout_detector") is not None and not isinstance(ex.get("layout_detector"), dict):
         errs.append("extraction.layout_detector must be a mapping")

@@ -704,7 +704,8 @@ class Engine:
         return json.dumps([(b.get("id"), b.get("text", "")) for b in chunk["blocks"]],
                           ensure_ascii=False, separators=(",", ":"))
 
-    def audit(self, job_id: str, sample: int = 30) -> dict:
+    def audit(self, job_id: str, sample: int = 30, *, repair: bool = False,
+              repair_limit: int = 5) -> dict:
         import random
         passed = [c for c in self.db.chunks(job_id, ("passed", "approved"))]
         blocks = [{"id": b["id"], "source": b["text"], "draft": (c["translation"] or {}).get(b["id"], "")}
@@ -722,7 +723,96 @@ class Engine:
             fid = self.db.add_finding(job_id, "language-audit", iss["id"], 0, "language_audit", "reviewer_1",
                                       iss.get("severity", "medium"), iss.get("problem", ""), iss.get("fix", ""))
             findings.append(fid)
-        return {"sampled": len(selected), "findings": findings, "blocks": selected}
+        result = {"sampled": len(selected), "findings": findings, "blocks": selected}
+        if not repair or not findings:
+            return result
+
+        selected_by_id = {str(item["id"]): item for item in selected}
+        issue_by_block: dict[str, list[int]] = {}
+        findings_by_id = {f["id"]: f for f in self.db.findings(job_id)}
+        for fid in findings:
+            row = findings_by_id.get(fid)
+            if row:
+                issue_by_block.setdefault(str(row["block_id"]), []).append(fid)
+        repairs = []
+        unresolved = []
+        chunks = self.db.chunks(job_id, ("passed", "approved"))
+        for block_id, fids in list(issue_by_block.items())[:max(0, int(repair_limit))]:
+            item = selected_by_id.get(block_id)
+            pair = next(((c, b) for c in chunks for b in c["blocks"] if str(b["id"]) == block_id), None)
+            if not item or not pair or not self.cfg["roles"].get("reviewer_2", {}).get("route"):
+                unresolved.extend(fids)
+                continue
+            chunk, block = pair
+            old_text = (chunk["translation"] or {}).get(block_id, "")
+            try:
+                prompt = (
+                    "<task>audit-repair</task>\n"
+                    "Carefully improve only awkward language in this translation. Preserve every fact, "
+                    "meaning, number, unit, condition and negation. Do not summarize or omit anything.\n"
+                    + json.dumps([{"id": block_id, "source": block["text"], "draft": old_text,
+                                   "findings": [{"problem": findings_by_id[fid]["problem"],
+                                                 "suggested_fix": findings_by_id[fid]["fix"]} for fid in fids
+                                                if fid in findings_by_id]}],
+                                 ensure_ascii=False)
+                    + '\nReply with JSON only: {"translations":[{"id":"...","text":"..."}]}'
+                )
+                proposed = self.call(job_id, "language-audit-repair", "translator", prompt, 1,
+                                     validate_translations)
+                values = [x for x in proposed.get("translations", [])
+                          if str(x.get("id")) == block_id and isinstance(x.get("text"), str)]
+                if len(values) != 1:
+                    unresolved.extend(fids)
+                    continue
+                new_text = values[0]["text"].strip()
+                if not new_text or new_text == old_text:
+                    unresolved.extend(fids)
+                    continue
+                src_lang = self.src_lang_cfg or checks.detect_language([block.get("text", "")])
+                after = checks.check_block(block, new_text, src_lang=src_lang,
+                                           tgt_lang=self.tgt_lang)
+                if after:
+                    unresolved.extend(fids)
+                    continue
+
+                review_prompt = (
+                    "<task>audit-repair-semantic-review</task>\n"
+                    "Independently compare source, previous translation, and proposed revision. Approve only "
+                    "if every meaning, fact, condition, quantity, unit, and negation is preserved.\n"
+                    + json.dumps([{"id": block_id, "source": block["text"], "previous": old_text,
+                                   "proposed": new_text,
+                                   "findings": [{"problem": findings_by_id[fid]["problem"],
+                                                 "suggested_fix": findings_by_id[fid]["fix"]} for fid in fids
+                                                if fid in findings_by_id]}], ensure_ascii=False)
+                    + '\nReply with JSON only: {"reviews":[{"id":"...","equivalent":true|false}]}'
+                )
+
+                def validate_semantic(obj):
+                    rows = obj.get("reviews") if isinstance(obj, dict) else None
+                    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) \
+                            or str(rows[0].get("id")) != block_id or rows[0].get("equivalent") is not True:
+                        raise ProviderError("bad_output", "independent semantic review did not approve the revision")
+                    return obj
+
+                self.call(job_id, "language-audit-repair", "reviewer_2", review_prompt, 1, validate_semantic)
+            except Exception:
+                unresolved.extend(fids)
+                continue
+
+            translation = dict(chunk["translation"] or {})
+            translation[block_id] = new_text
+            self.db.update_chunk(job_id, chunk["id"], translation=translation)
+            for fid in fids:
+                self.db.decide_finding(job_id, fid, "repaired", "audit_repair",
+                                       "deterministic recheck and independent semantic review passed")
+            repairs.append(block_id)
+
+        attempted_blocks = set(list(issue_by_block)[:max(0, int(repair_limit))])
+        unresolved.extend(fid for block_id, fids in issue_by_block.items() if block_id not in attempted_blocks
+                          for fid in fids)
+        result["repair"] = {"attempted": len(attempted_blocks), "accepted": repairs,
+                            "unresolved": sorted(set(unresolved))}
+        return result
 
 
 # ------------------------------------------------------------------------------------------ export
@@ -1090,10 +1180,11 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                highlight: bool = True, audit_emphasis: bool = True, figure_audit: bool = True,
                typography: bool = True, crop_ai: dict | None = None, layout_ai: dict | None = None,
                visual_ai: dict | None = None, table_ai: dict | None = None,
-               review_tables: bool = True, render_colspan: bool = True,
-               cloud_document_transfer: bool = False,
-               summary: bool = False, summary_ai: object | None = None,
-               caption_alignment: bool = True, preserve_user_edits: bool = True) -> dict:
+                review_tables: bool = True, render_colspan: bool = True,
+                cloud_document_transfer: bool = False,
+                summary: bool = False, summary_ai: object | None = None,
+                caption_alignment: bool = True, preserve_user_edits: bool = True,
+                polish_report: dict | None = None) -> dict:
     """Whole-book gate + atomic Markdown/Obsidian export. Unverified chunks are exported only when allowed and are
     clearly marked."""
     job = ledger.job(job_id)
@@ -1110,6 +1201,9 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         raise RuntimeError(f"book gate failed: {counts}. Resolve with `tab review {job_id}` or export with "
                            "--allow-unverified (output will be marked DRAFT).")
     status = "reviewed" if complete else "draft_unverified"
+    if polish_report and (polish_report.get("rejected_count") or polish_report.get("unreviewed_count")
+                          or polish_report.get("rejected") or polish_report.get("unreviewed")):
+        status = "enrichment_incomplete"
     slug = safe_slug(job["title"] or job_id)
     final = contained(out_root, slug)
     if final.exists():
@@ -1262,13 +1356,19 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
 
     export_book = None
     summary_result = None
+    summary_sections = []
     summaries_before: dict[tuple[int, str], list[str]] = {}
     summaries_after: dict[tuple[int, str], list[str]] = {}
     if summary:
-        from .enrich import attach_summaries, summarize_sections
+        from .enrich import attach_summaries, summarize_sections, summary_section_report
         export_book = build_book(ledger, job_id, assets, staging / "assets")
         summary_provider = summary_ai.get("provider") if isinstance(summary_ai, dict) else summary_ai
         summary_result = summarize_sections(export_book, summary_provider)
+        summary_sections = summary_section_report(export_book, summary_result,
+                                                  provider_available=summary_provider is not None)
+        if any(s["status"] in ("failed_no_provider", "rejected_or_failed") for s in summary_sections):
+            status = "enrichment_incomplete"
+            export_book["status"] = status
         attach_summaries(export_book, summary_result)
         for ch in export_book.get("chapters", []):
             for block in ch.get("blocks", []):
@@ -1433,18 +1533,29 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     if caption_alignment_report:
         manifest["caption_alignment"] = caption_alignment_report
     if summary_result is not None:
+        accepted = [item for item in summary_sections if item["status"] == "accepted"]
+        skipped = [item for item in summary_sections if item["status"] == "skipped_short"]
+        failed = [item for item in summary_sections
+                  if item["status"] in ("failed_no_provider", "rejected_or_failed")]
         manifest["summaries"] = {
             "attempted": len(summary_result),
             "accepted": sum(bool(points) for points in summary_result.values()),
             "rejected": [title for title, points in summary_result.items() if not points],
+            "skipped": skipped,
+            "failed": failed,
+            "provenance": accepted,
         }
         if summary_ai is None:
             manifest["summaries"]["note"] = "no local or privacy-approved reviewer route was available"
+    if polish_report is not None:
+        manifest["whole_book_polish"] = polish_report
     extra = [f for f in (formats or []) if f != "obsidian"]
     if extra:
         from . import exporters
         if export_book is None:
             export_book = build_book(ledger, job_id, assets, staging / "assets")
+        if status != "reviewed":
+            export_book["status"] = status
         book = export_book
         written = exporters.export(book, staging / "formats", extra, split=split, bilingual=bilingual,
                                    render_colspan=render_colspan)

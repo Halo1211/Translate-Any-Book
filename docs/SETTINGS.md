@@ -58,6 +58,9 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
 | `quality.book_repair_pass` | When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked. | `true` | `false` |
 | `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
+| `quality.audit_repair_enabled` | Allow `tab audit --repair` to make a bounded change to sampled awkward paragraphs. A change is kept only after deterministic checks and a separate semantic review both approve it. Off by default. | `false` | `true` |
+| `quality.audit_repair_max` | Maximum number of audit findings that one `tab audit --repair` command may attempt. TAB displays the upper-bound AI-call estimate before proceeding. | `5` | `3` |
+| `quality.polish_all_enabled` | Allow the explicit `tab polish JOB --all` command to polish all translated paragraphs. It is separate from the automatic export setting and off by default. | `false` | `true` |
 
 ## Who does which job
 
@@ -161,7 +164,8 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.audit_emphasis` | After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit. | `true` | `false` |
 | `export.figure_audit` | Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept. | `true` | `false` |
 | `export.typography` | Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words. | `true` | `false` |
-| `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
+| `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries sit beside the full text, are tied to the source-block and translation hashes, and are omitted with a visible report if they fail evidence checks. Costs are shown before export. | `false` | `true` |
+| `export.polish_all` | After a job passes, optionally polish every translated paragraph before export. Each edit must pass deterministic checks and an independent semantic review; progress and unresolved items are recorded. TAB shows the estimated AI calls first. Off by default. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
 | `export.audit_book_gate` | Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success. | `true` | `false` |
 | `export.image_gap_review` | Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence. | `true` | `false` |

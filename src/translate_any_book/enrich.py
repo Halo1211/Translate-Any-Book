@@ -25,6 +25,7 @@ generated in tmp_path. No network calls are made.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import random
 import zipfile
@@ -50,6 +51,7 @@ _STRUCTURAL_STARTS = ("#", "![[", "|", "---", "*")
 _BASE_UNITS = ["mg", "mcg", "µg", "μg", "ug", "g", "kg", "ml", "mL", "l", "L", "dl", "mmHg", "kPa", "J", "kJ",
                "kcal", "cm", "mm", "m", "km", "IU", "mEq", "mmol", "µmol", "mol", "bpm", "%", "°C", "°F", "°",
                "mV", "ms", "s", "h", "min", "Hz", "W"]
+POLISH_BATCH_SIZE = 20
 
 
 def _measure_rx(units=()) -> re.Pattern:
@@ -527,6 +529,64 @@ def _numbers_ok(points: list[str], source_text: str) -> bool:
                 continue
             if n not in source_nums:
                 return False
+        if _local_measure_contradiction(p, source_text):
+            return False
+    return True
+
+
+_ABSENCE_CLAIM = re.compile(
+    r"\b(?:not\s+(?:stated|specified|reported|mentioned|provided)|no\s+(?:dose|amount|limit|value|"
+    r"number|duration|evidence|information)\b|none\s+(?:is|was|were)\s+(?:given|stated|reported)|"
+    r"(?:tidak|belum)\s+(?:disebutkan|dinyatakan|dicantumkan|dilaporkan|tersedia)|"
+    r"tidak\s+ada\s+(?:dosis|jumlah|batas|nilai|angka|durasi|bukti|informasi))\b",
+    re.I,
+)
+
+_MEASURE_CONTEXT_STOP = {"with", "from", "that", "this", "they", "their", "then", "than", "into", "over",
+                         "under", "give", "take", "use", "used", "daily", "each", "every", "patient",
+                         "for", "per", "day", "hour", "hours", "adult", "adults", "not", "exceed",
+                         "mg", "mcg", "ug", "g", "kg", "ml", "l"}
+
+
+def _nearby_terms(text: str, position: int, radius: int = 32) -> set[str]:
+    words = set(re.findall(r"[a-z]{3,}", (text or "")[max(0, position - radius):position + radius].casefold()))
+    return words - _MEASURE_CONTEXT_STOP
+
+
+def _local_measure_contradiction(point: str, source_text: str) -> bool:
+    """Reject a summary number that conflicts with a nearby value for the same topic and unit."""
+    for point_match in _MEASURE.finditer(point or ""):
+        pnum = re.sub(r"\s+", "", point_match.group(1)).replace(",", ".")
+        punit = point_match.group(2).casefold()
+        topics = _nearby_terms(point, point_match.start())
+        if not topics:
+            continue
+        for source_match in _MEASURE.finditer(source_text or ""):
+            snum = re.sub(r"\s+", "", source_match.group(1)).replace(",", ".")
+            if source_match.group(2).casefold() != punit or snum == pnum:
+                continue
+            if topics & _nearby_terms(source_text, source_match.start()):
+                return True
+    return False
+
+
+def _absence_claims_ok(points: list[str], source_text: str) -> bool:
+    """Absence claims need direct textual evidence; nearby numbers cannot silently contradict them."""
+    for point in points:
+        if not _ABSENCE_CLAIM.search(point):
+            continue
+        if not _ABSENCE_CLAIM.search(source_text or ""):
+            return False
+        # A summary claiming no dose/limit while the section supplies one is unsafe even
+        # if the same section also discusses unrelated measurements.
+        topic = re.search(r"\b(dose|amount|limit|value|number|duration)\b", point, re.I)
+        if topic:
+            source_topic = re.compile(
+                rf"\b{re.escape(topic.group(1))}\b.{{0,50}}\d|\d.{{0,50}}\b{re.escape(topic.group(1))}\b",
+                re.I | re.S,
+            )
+            if source_topic.search(source_text or ""):
+                return False
     return True
 
 
@@ -554,8 +614,42 @@ def summarize_sections(book: dict, provider, min_chars: int = 800) -> dict:
             while key in summaries:
                 key = f"{title} ({n})"
                 n += 1
-            summaries[key] = pts if (pts is not None and _numbers_ok(pts, text)) else None
+            summaries[key] = pts if (pts is not None and _numbers_ok(pts, text)
+                                     and _absence_claims_ok(pts, text)) else None
     return summaries
+
+
+def summary_section_report(book: dict, summaries: dict, *, provider_available: bool,
+                           min_chars: int = 800) -> list[dict]:
+    """Report every section, including sections skipped before a provider call."""
+    report = []
+    seen: dict[str, int] = {}
+    for chapter in book.get("chapters", []) or []:
+        for section in _iter_sections(chapter):
+            title = section.get("title") or f"chapter {chapter.get('number')}"
+            seen[title] = seen.get(title, 0) + 1
+            key = title if seen[title] == 1 else f"{title} ({seen[title]})"
+            text = _section_text(section)
+            if len(text) < min_chars:
+                status = "skipped_short"
+            elif not provider_available:
+                status = "failed_no_provider"
+            elif summaries.get(key):
+                status = "accepted"
+            else:
+                status = "rejected_or_failed"
+            inputs = [b for b in section.get("blocks", []) if b.get("id")]
+            report.append({
+                "section": key,
+                "chapter": chapter.get("number"),
+                "status": status,
+                "source_block_ids": [str(b["id"]) for b in inputs],
+                "translation_hashes": {
+                    str(b["id"]): hashlib.sha256(str(b.get("text") or "").encode("utf-8")).hexdigest()
+                    for b in inputs
+                },
+            })
+    return report
 
 
 def attach_summaries(book: dict, summaries: dict) -> dict:
@@ -593,6 +687,11 @@ def attach_summaries(book: dict, summaries: dict) -> dict:
                 "image_path": None,
                 "anchor_id": anchor.get("id"),
                 "after_anchor": after_heading,
+                "source_block_ids": [str(b.get("id")) for b in section["blocks"] if b.get("id")],
+                "translation_hashes": {
+                    str(b.get("id")): hashlib.sha256(str(b.get("text") or "").encode("utf-8")).hexdigest()
+                    for b in section["blocks"] if b.get("id")
+                },
             })
     return book
 
@@ -825,14 +924,15 @@ def _job_languages(ledger, job_id, pick, src_lang=None, tgt_lang=None) -> tuple[
 
 
 def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None = None,
-                  tgt_lang: str | None = None) -> dict:
+                  tgt_lang: str | None = None, all_paragraphs: bool = False,
+                  completion_path: str | Path | None = None, batch_size: int | None = None) -> dict:
     """Language-edit a random sample of translated paragraphs.
 
     Accept a polished block only if checks.check_block on the polished text adds
     no new finding compared with the draft. Accepted
     translations are written back to the ledger.  Every decision is reported.
     """
-    if provider is None:
+    if provider is None and not all_paragraphs:
         return {"sampled": 0, "polished": [], "rejected": [], "note": "no provider"}
 
     chunks = ledger.chunks(job_id, states=("passed", "approved"))
@@ -843,7 +943,7 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
             if b.get("kind") != "paragraph":
                 continue
             draft = tr.get(b["id"], "")
-            if len(draft) > 150:
+            if all_paragraphs or len(draft) > 150:
                 pool.append(
                     {
                         "chunk": c,
@@ -854,9 +954,53 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
                     }
                 )
 
-    rng = random.Random(job_id)
-    rng.shuffle(pool)
-    pick = pool[: max(0, int(n))]
+    completion = {}
+    if all_paragraphs and completion_path:
+        try:
+            completion = json.loads(Path(completion_path).read_text(encoding="utf-8"))
+            if not isinstance(completion, dict):
+                completion = {}
+        except (OSError, ValueError):
+            completion = {}
+
+    def fingerprint(source, draft):
+        return (hashlib.sha256((source or "").encode("utf-8")).hexdigest(),
+                hashlib.sha256((draft or "").encode("utf-8")).hexdigest())
+
+    pending = []
+    for item in pool:
+        sh, th = fingerprint(item["source"], item["draft"])
+        record = completion.get(item["id"]) or {}
+        if not isinstance(record, dict):
+            record = {}
+        if record.get("source_sha256") == sh and record.get("translation_sha256") == th \
+                and record.get("status") in ("accepted", "rejected", "unreviewed"):
+            continue
+        pending.append(item)
+    if all_paragraphs:
+        pick = pending if not batch_size else pending[:max(1, int(batch_size))]
+    else:
+        rng = random.Random(job_id)
+        rng.shuffle(pending)
+        pick = pending[: max(0, int(n))]
+
+    if provider is None:
+        if completion_path:
+            for item in pick:
+                sh, th = fingerprint(item["source"], item["draft"])
+                completion[item["id"]] = {"source_sha256": sh, "translation_sha256": th,
+                                          "status": "unreviewed"}
+            from .safeio import atomic_write_json
+            atomic_write_json(Path(completion_path), completion)
+        return {"sampled": len(pick), "polished": [], "rejected": [],
+                "unreviewed": [p["id"] for p in pick], "accepted_count": 0, "rejected_count": 0,
+                "unreviewed_count": len(pick), "note": "no provider"} if all_paragraphs \
+            else {"sampled": 0, "polished": [], "rejected": [], "note": "no provider"}
+    if not pick:
+        empty = {"sampled": 0, "polished": [], "rejected": [], "findings": []}
+        if all_paragraphs:
+            empty.update({"unreviewed": [], "accepted_count": 0, "rejected_count": 0, "unreviewed_count": 0})
+        return empty
 
     lang, target_lang = _job_languages(ledger, job_id, pick, src_lang, tgt_lang)
     items = [{"id": p["id"], "source": p["source"], "draft": p["draft"]} for p in pick]
@@ -884,6 +1028,8 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
         return {(f["severity"], f["problem"]) for f in fs}
 
     report = {"sampled": len(pick), "polished": [], "rejected": [], "findings": []}
+    response_ids = set(polished)
+    report["unreviewed"] = [p["id"] for p in pick if p["id"] not in response_ids]
     eligible: list[tuple[dict, str, list[dict]]] = []
     for p in pick:
         new_text = polished.get(p["id"])
@@ -961,4 +1107,41 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
         ledger.update_chunk(job_id, p["chunk"]["id"], translation=tr)
         report["polished"].append({"id": p["id"], "page": p["block"].get("page")})
         report["findings"].extend(after)
+    if all_paragraphs and completion_path:
+        results = {x["id"]: "accepted" for x in report["polished"]}
+        results.update({x["id"]: "rejected" for x in report["rejected"]})
+        results.update({x: "unreviewed" for x in report["unreviewed"]})
+        current = {p["id"]: p for p in pick}
+        accepted = {x["id"] for x in report["polished"]}
+        translations = {}
+        for chunk in ledger.chunks(job_id, states=("passed", "approved")):
+            translations.update(chunk["translation"] or {})
+        for block_id, status in results.items():
+            item = current[block_id]
+            final_draft = translations.get(block_id, item["draft"]) if block_id in accepted else item["draft"]
+            sh, th = fingerprint(item["source"], final_draft)
+            completion[block_id] = {"source_sha256": sh, "translation_sha256": th, "status": status}
+        from .safeio import atomic_write_json
+        atomic_write_json(Path(completion_path), completion)
+        report["accepted_count"] = len(report["polished"])
+        report["rejected_count"] = len(report["rejected"])
+        report["unreviewed_count"] = len(report["unreviewed"])
     return report
+
+
+def polish_all(ledger, job_id, provider, completion_path: str | Path) -> dict:
+    """Polish every eligible translated paragraph once per source/translation fingerprint."""
+    combined = {"sampled": 0, "polished": [], "rejected": [], "unreviewed": [], "findings": [],
+                "accepted_count": 0, "rejected_count": 0, "unreviewed_count": 0}
+    while True:
+        report = polish_sample(ledger, job_id, provider, n=0, all_paragraphs=True,
+                               completion_path=completion_path, batch_size=POLISH_BATCH_SIZE)
+        if report.get("sampled", 0) == 0:
+            break
+        for key in ("sampled", "accepted_count", "rejected_count", "unreviewed_count"):
+            combined[key] += report.get(key, 0)
+        for key in ("polished", "rejected", "unreviewed", "findings"):
+            combined[key].extend(report.get(key) or [])
+        if report.get("note"):
+            combined["note"] = report["note"]
+    return combined
