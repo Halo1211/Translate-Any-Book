@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import io
+import posixpath
 import re
 import statistics
+import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +51,8 @@ class Document:
     table_repairs: dict[str, list[list[str]]] | None = None
     table_repair_reports: list[dict] | None = None
     table_repair_suspects: list[str] | None = None
+    skipped_content: list[dict] | None = None
+    superscript_count: int = 0
     extractor_version: str = EXTRACTOR_VERSION
 
 
@@ -187,7 +192,8 @@ def _check_zip_bomb(raw: bytes, max_bytes: int) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def extract(path: str | Path, *, max_bytes: int = 500_000_000) -> Document:
+def extract(path: str | Path, *, max_bytes: int = 500_000_000,
+            options: dict | None = None) -> Document:
     p = Path(path).resolve()   # absolute: jobs are exported/checked later, possibly from another folder
     try:
         size = p.stat().st_size
@@ -211,9 +217,9 @@ def extract(path: str | Path, *, max_bytes: int = 500_000_000) -> Document:
         _check_zip_bomb(raw, max_bytes)
 
     if fmt == "pdf":
-        return _extract_pdf(raw, p, sha)
+        return _extract_pdf(raw, p, sha, options or {})
     if fmt == "epub":
-        return _extract_epub(p, sha)
+        return _extract_epub(p, sha, options or {})
     if fmt in ("txt", "md"):
         text, encoding = _decode_text(raw)
         return _extract_txt_md(text, p, fmt, sha, encoding)
@@ -565,7 +571,7 @@ def _extract_html(raw: bytes, path: Path, sha: str) -> Document:
 # --------------------------------------------------------------------------- #
 
 
-def _extract_epub(path: Path, sha: str) -> Document:
+def _extract_epub(path: Path, sha: str, options: dict | None = None) -> Document:
     import ebooklib
     from ebooklib import epub
 
@@ -591,7 +597,20 @@ def _extract_epub(path: Path, sha: str) -> Document:
 
     collect_toc(getattr(book, "toc", []) or [])
 
+    options = options or {}
     builder = _Builder()
+    spine_paths = {
+        posixpath.normpath(book.get_item_with_id(ref).get_name())
+        for ref, _linear in book.spine
+        if book.get_item_with_id(ref) is not None
+        and book.get_item_with_id(ref).get_type() == ebooklib.ITEM_DOCUMENT
+    }
+    item_by_path: dict[str, object] = {}
+    for candidate in book.get_items():
+        name = posixpath.normpath(candidate.get_name())
+        item_by_path[name] = candidate
+    visited: set[str] = set()
+    superscript_count = 0
     for idref, _linear in book.spine:
         item = book.get_item_with_id(idref)
         if item is None:
@@ -603,7 +622,11 @@ def _extract_epub(path: Path, sha: str) -> Document:
 
         from bs4 import BeautifulSoup
 
+        source_name = posixpath.normpath(item.get_name())
+        visited.add(source_name)
         soup = BeautifulSoup(item.get_content(), "html.parser")
+        if options.get("preserve_superscripts", True):
+            superscript_count += _mark_superscripts(soup)
         h = soup.find(["h1", "h2"])
         if h is not None and h.get_text(strip=True):
             chap_title = _norm_inline(h.get_text(" ", strip=True))
@@ -613,6 +636,30 @@ def _extract_epub(path: Path, sha: str) -> Document:
         builder.new_chapter(chap_title)
         body = soup.find("body") or soup
         _walk_html(builder, body)
+
+        # Follow local linked descriptions that are deliberately outside the
+        # reading spine (common for algorithm/figure long descriptions). All
+        # attributes are inspected because some publishers put the link in a
+        # data/class attribute rather than href. URLs outside this archive are
+        # never fetched.
+        if options.get("follow_epub_links", True):
+            queue = [(source_name, soup)]
+            while queue:
+                owner_name, owner_soup = queue.pop(0)
+                targets = _epub_linked_documents(owner_name, owner_soup, item_by_path)
+                for target_name in targets:
+                    if target_name in visited or target_name in spine_paths:
+                        continue
+                    visited.add(target_name)
+                    target = item_by_path[target_name]
+                    if target.get_type() != ebooklib.ITEM_DOCUMENT:
+                        continue
+                    child_soup = BeautifulSoup(target.get_content(), "html.parser")
+                    if options.get("preserve_superscripts", True):
+                        superscript_count += _mark_superscripts(child_soup)
+                    child_body = child_soup.find("body") or child_soup
+                    _walk_html(builder, child_body)
+                    queue.append((target_name, child_soup))
 
     if not builder.chapters:
         builder.chapters.append("")
@@ -631,7 +678,74 @@ def _extract_epub(path: Path, sha: str) -> Document:
         blocks=builder.blocks,
         warnings=[],
         chapters=builder.chapters,
+        superscript_count=superscript_count,
     )
+
+
+_SUPERSCRIPT = str.maketrans({
+    "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+    "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+    "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+    "a": "ᵃ", "b": "ᵇ", "c": "ᶜ", "d": "ᵈ", "e": "ᵉ", "f": "ᶠ",
+    "g": "ᵍ", "h": "ʰ", "i": "ⁱ", "j": "ʲ", "k": "ᵏ", "l": "ˡ",
+    "m": "ᵐ", "n": "ⁿ", "o": "ᵒ", "p": "ᵖ", "r": "ʳ", "s": "ˢ",
+    "t": "ᵗ", "u": "ᵘ", "v": "ᵛ", "w": "ʷ", "x": "ˣ", "y": "ʸ",
+    "z": "ᶻ", "A": "ᴬ", "B": "ᴮ", "D": "ᴰ", "E": "ᴱ", "G": "ᴳ",
+    "H": "ᴴ", "I": "ᴵ", "J": "ᴶ", "K": "ᴷ", "L": "ᴸ", "M": "ᴹ",
+    "N": "ᴺ", "O": "ᴼ", "P": "ᴾ", "R": "ᴿ", "T": "ᵀ", "U": "ᵁ",
+    "V": "ⱽ", "W": "ᵂ",
+})
+
+
+def _mark_superscripts(soup) -> int:
+    """Encode EPUB <sup> content with Unicode superscript glyphs.
+
+    Unlike a positional side table, the marks then travel with the source
+    block through chunking, translation, caching and all exporters.
+    """
+    count = 0
+    for tag in soup.find_all("sup"):
+        text = tag.get_text("", strip=False)
+        if not text:
+            continue
+        count += sum(char != char.translate(_SUPERSCRIPT) for char in text) or 1
+        tag.replace_with(text.translate(_SUPERSCRIPT))
+    return count
+
+
+def _epub_linked_documents(source_name: str, soup, item_by_path: dict[str, object]) -> list[str]:
+    known = set(item_by_path)
+    found: list[str] = []
+    for tag in soup.find_all(True):
+        for value in tag.attrs.values():
+            values = value if isinstance(value, list) else [value]
+            for raw in values:
+                if not isinstance(raw, str):
+                    continue
+                for match in re.findall(r"""(?i)([^"'<> ]+\.x?html?(?:#[^"'<> ]*)?)""", raw):
+                    parsed = urllib.parse.urlsplit(match)
+                    if parsed.scheme or parsed.netloc:
+                        continue
+                    relative = urllib.parse.unquote(parsed.path)
+                    if not relative:
+                        continue
+                    target = posixpath.normpath(posixpath.join(posixpath.dirname(source_name), relative))
+                    if target not in known:
+                        package_target = posixpath.normpath(relative).lstrip("/")
+                        if package_target in known:
+                            target = package_target
+                        else:
+                            suffix_matches = [
+                                name for name in known
+                                if name.endswith("/" + package_target)
+                            ]
+                            if len(suffix_matches) == 1:
+                                target = suffix_matches[0]
+                    if target not in known:
+                        continue
+                    if target not in found:
+                        found.append(target)
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -737,18 +851,74 @@ def _inside(box, area) -> bool:
     return area[0] <= cx <= area[2] and area[1] <= cy <= area[3]
 
 
-def _pdf_tables(page) -> list[tuple]:
+def _pdf_table_cell_text(page, cell) -> tuple[str, bool, list[str]]:
+    """Re-read one cell from its positioned spans, applying only known symbol fonts."""
+    if not cell:
+        return "", False, []
+    try:
+        import pymupdf
+        from .text_repair import map_symbol_text
+
+        data = page.get_text("dict", clip=pymupdf.Rect(cell))
+    except Exception:  # noqa: BLE001 - text extraction remains available as a fallback
+        return "", False, []
+    lines: list[str] = []
+    changed = False
+    regular_numbers: list[str] = []
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            parts = []
+            for span in line.get("spans", []):
+                raw = str(span.get("text") or "")
+                font = str(span.get("font") or "")
+                mapped, _unknown = map_symbol_text(font, raw)
+                if mapped != raw:
+                    changed = True
+                else:
+                    regular_numbers.extend(re.findall(r"\d+(?:[.,]\d+)*", raw))
+                parts.append(mapped)
+            text = _norm_inline("".join(parts))
+            if text:
+                lines.append(text)
+    return "\n".join(lines), changed, regular_numbers
+
+
+def _pdf_tables(page, repair_symbols: bool = True) -> tuple[list[tuple], list[str]]:
     """Ruled tables on a PDF page as (bbox, rows text). A table is used only when every word inside its area is
     in its cells; otherwise its text stays ordinary paragraphs (nothing may be lost)."""
     out = []
+    reports: list[str] = []
     try:
         found = page.find_tables().tables
     except Exception:  # noqa: BLE001 - table detection is a bonus, never a reason to fail extraction
-        return out
+        return out, reports
     for t in found:
         try:
-            rows = [[_norm_inline(str(c or "").replace("\n", " ")).replace("|", "\\|") for c in r] for r in t.extract()]
-        except Exception:  # noqa: BLE001
+            extracted = t.extract()
+            rows = [[_norm_inline(str(c or "").replace("\n", " ")).replace("|", "\\|") for c in r]
+                    for r in extracted]
+            original_rows = [list(row) for row in rows]
+            remapped_symbol = False
+            if repair_symbols:
+                for ri, row in enumerate(getattr(t, "rows", []) or []):
+                    for ci, cell in enumerate(getattr(row, "cells", []) or []):
+                        if ci >= len(rows[ri]) or not cell:
+                            continue
+                        candidate, changed, regular_numbers = _pdf_table_cell_text(page, cell)
+                        if not changed or not candidate.strip():
+                            continue
+                        regular_digits = Counter("".join(regular_numbers))
+                        candidate_digits = Counter(re.findall(r"\d", candidate))
+                        if regular_digits - candidate_digits:
+                            reports.append(f"table cell {ri + 1},{ci + 1}: retained extractor text; numeric evidence differed")
+                            continue
+                        rows[ri][ci] = candidate.replace("|", "\\|")
+                        remapped_symbol = True
+                        reports.append(f"table cell {ri + 1},{ci + 1}: reapplied known symbol-font glyph mapping")
+        except Exception as exc:  # noqa: BLE001
+            reports.append(f"table text retained after cell re-read error: {type(exc).__name__}: {str(exc)[:120]}")
             continue
         rows = [r for r in rows if any(c.strip() for c in r)]
         width = max((len(r) for r in rows), default=0)
@@ -760,16 +930,19 @@ def _pdf_tables(page) -> list[tuple]:
         text = "\n".join(" | ".join(r) for r in rows)
         bbox = tuple(t.bbox)
         inside = [w[4] for w in page.get_text("words") if _inside(w[:4], bbox)]
-        cell_words = re.findall(r"[^\W_]+", text.lower())
+        evidence_text = (
+            "\n".join(" | ".join(r) for r in original_rows) if remapped_symbol else text
+        )
+        cell_words = re.findall(r"[^\W_]+", evidence_text.lower())
         need = re.findall(r"[^\W_]+", " ".join(inside).lower())
-        from collections import Counter
         if Counter(need) - Counter(cell_words):
             continue
         out.append((bbox, text))
-    return out
+    return out, reports
 
 
-def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
+def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) -> Document:
+    options = options or {}
     doc = fitz.open(stream=raw, filetype="pdf")
     try:
         warnings: list[str] = []
@@ -784,6 +957,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         # repeated-line candidates: normalised text -> [(page_no, line bbox), ...]
         line_hits: dict[str, list[tuple[int, tuple]]] = {}
         page_tables: list[list[tuple]] = []      # per page: [(bbox, "a | b\nc | d"), ...]
+        table_reports: list[str] = []
 
         for pno in range(total_pages):
             page = doc.load_page(pno)
@@ -817,7 +991,11 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                     blocks_info.append((block.get("bbox"), lines_info))
             page_char_counts.append(char_count)
             pages_blocks.append(blocks_info)
-            page_tables.append(_pdf_tables(page))
+            tables, table_report = _pdf_tables(
+                page, repair_symbols=options.get("repair_pdf_table_symbols", True)
+            )
+            page_tables.append(tables)
+            table_reports.extend(f"page {pno + 1}: {item}" for item in table_report)
 
         for pno in range(total_pages):
             if page_char_counts[pno] < 20:
@@ -877,6 +1055,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                     "kind": kind,
                     "is_heading": is_heading,
                     "size": max_size,
+                    "bbox": tuple(block_bbox),
                 })
 
         for line, n in removed_repeated.items():
@@ -884,14 +1063,45 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         raw_blocks = _reading_order(raw_blocks)
 
         toc = doc.get_toc()
+        effective_level = 1
         level1_toc = [entry for entry in toc if entry[0] == 1]
+        level2_toc = [entry for entry in toc if entry[0] == 2]
+        if options.get("repair_pdf_chapters", True) and level1_toc and level2_toc:
+            l1_pages = sorted(entry[2] for entry in level1_toc) + [total_pages + 1]
+            if max((b - a for a, b in zip(l1_pages, l1_pages[1:])), default=0) > 0.4 * total_pages:
+                effective_level = 2
+        active_toc = [entry for entry in toc if entry[0] == effective_level]
+        openers: list[tuple[int, int, str]] = []
+        if options.get("repair_pdf_chapters", True) and total_pages >= 200 and len(level1_toc) <= 2:
+            for pno in range(total_pages):
+                spans = [sp for block in doc.load_page(pno).get_text("dict").get("blocks", [])
+                         if block.get("type") == 0
+                         for line in block.get("lines", []) for sp in line.get("spans", [])]
+                number = None
+                title_parts = []
+                for span in spans:
+                    text = str(span.get("text") or "").strip()
+                    size = float(span.get("size") or 0)
+                    if size >= 30 and re.fullmatch(r"\d{1,3}", text):
+                        number = int(text)
+                    elif 17 <= size < 40 and len(text) > 1 and not re.match(
+                            r"^(?:PART\b|SECTION\b|\d+$)", text, re.I):
+                        title_parts.append(text)
+                title = _norm_inline(" ".join(title_parts))
+                if number and title and (
+                        not openers or number == openers[-1][1] + 1):
+                    openers.append((pno + 1, number, title))
+            if len(openers) >= 5:
+                # One stray top-level bookmark is not a chapter map for a giant
+                # book; the printed numbered openers are stronger evidence.
+                active_toc = []
 
         chapter_titles: list[str]
         chapter_of: list[int] = []
 
-        if level1_toc:
-            chapter_titles = [entry[1] for entry in level1_toc]
-            toc_pages = [entry[2] for entry in level1_toc]
+        if active_toc:
+            chapter_titles = [entry[1] for entry in active_toc]
+            toc_pages = [entry[2] for entry in active_toc]
             for b in raw_blocks:
                 ch = 1
                 for i in range(len(toc_pages)):
@@ -901,30 +1111,95 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                         break
                 chapter_of.append(ch)
         else:
-            heading_blocks = [(idx, b) for idx, b in enumerate(raw_blocks) if b["is_heading"]]
-            if heading_blocks:
-                max_size = max(b["size"] for _idx, b in heading_blocks)
-                start_indices = [idx for idx, b in heading_blocks if b["size"] == max_size]
-                if start_indices[0] == 0:
-                    chapter_titles = [raw_blocks[i]["text"] for i in start_indices]
-                    boundaries = start_indices
+            chapter_titles = []
+            chapter_of = []
+            if len(openers) >= 5:
+                opener_titles = []
+                for _page, num, title in openers:
+                    clean_title = re.sub(r"^PART\s+[IVXL]+\s+", "", title, flags=re.I)
+                    opener_titles.append(f"Chapter {num} {clean_title}")
+                chapter_titles = ["Prelims"] + opener_titles
+                boundaries = [0] + [item[0] for item in openers]
+                for b in raw_blocks:
+                    chapter_of.append(max(
+                        1, sum(1 for boundary in boundaries[1:] if b["page"] >= boundary) + 1
+                    ))
+            if not chapter_titles:
+                heading_blocks = [(idx, b) for idx, b in enumerate(raw_blocks) if b["is_heading"]]
+                if heading_blocks:
+                    max_size = max(b["size"] for _idx, b in heading_blocks)
+                    start_indices = [idx for idx, b in heading_blocks if b["size"] == max_size]
+                    if start_indices[0] == 0:
+                        chapter_titles = [raw_blocks[i]["text"] for i in start_indices]
+                        boundaries = start_indices
+                    else:
+                        chapter_titles = [""] + [raw_blocks[i]["text"] for i in start_indices]
+                        boundaries = [0] + start_indices
+                    for idx, _b in enumerate(raw_blocks):
+                        chapter_of.append(1 + sum(1 for bd in boundaries[1:] if idx >= bd))
                 else:
-                    chapter_titles = [""] + [raw_blocks[i]["text"] for i in start_indices]
-                    boundaries = [0] + start_indices
-                for idx, _b in enumerate(raw_blocks):
-                    ch = 1
-                    for bd in boundaries[1:]:
-                        if idx >= bd:
-                            ch += 1
-                        else:
-                            break
-                    chapter_of.append(ch)
-            else:
-                chapter_titles = [""]
-                chapter_of = [1] * len(raw_blocks)
+                    chapter_titles = [""]
+                    chapter_of = [1] * len(raw_blocks)
 
         if not chapter_titles:
             chapter_titles = [""]
+
+        skipped_content: list[dict] = []
+        if options.get("repair_pdf_chapters", True):
+            refs_heading = re.compile(
+                r"^\s*(?:references|suggested readings?|further readings?|bibliography)\s*"
+                r"(?:$|1\.\s)",
+                re.I,
+            )
+            cite_like = re.compile(
+                r"(?:\bet al\.?\b|\bdoi\b|\b(?:19|20)\d{2}\b|"
+                r"^\s*(?:\[\d+\]|\d+[.)]\s)|\b\d{1,4}\s*[-–:]\s*\d{1,4}\b)",
+                re.I,
+            )
+            active_chapter = None
+            ref_page = None
+            ref_bbox = None
+            retained = []
+            retained_chapters = []
+            for b, chapter_no in zip(raw_blocks, chapter_of):
+                if chapter_no != active_chapter:
+                    active_chapter = chapter_no
+                    ref_page = ref_bbox = None
+                is_heading = bool(b.get("is_heading"))
+                if is_heading and not refs_heading.match(b["text"]):
+                    ref_page = ref_bbox = None
+                is_refs = is_heading and bool(refs_heading.match(b["text"]))
+                if is_refs:
+                    ref_page = b["page"]
+                    ref_bbox = b.get("bbox")
+                in_refs = ref_page is not None
+                text = b["text"]
+                same_column = True
+                if in_refs and b["page"] == ref_page and ref_bbox and b.get("bbox"):
+                    heading_x = (ref_bbox[0] + ref_bbox[2]) / 2
+                    block_x = (b["bbox"][0] + b["bbox"][2]) / 2
+                    same_column = abs(heading_x - block_x) < b.get("w", 612) * 0.35
+                citation_item = bool(cite_like.search(text))
+                long_prose = len(re.findall(r"\b\w+\b", text)) >= 18 and re.search(r"[.!?]\s", text)
+                should_skip = is_refs or (in_refs and same_column and citation_item and not long_prose)
+                if should_skip:
+                    skipped_content.append({
+                        "text": text,
+                        "page": b.get("page"),
+                        "chapter": chapter_no,
+                        "kind": b.get("kind"),
+                        "reason": "bibliography/reference section",
+                    })
+                    continue
+                retained.append(b)
+                retained_chapters.append(chapter_no)
+            if skipped_content:
+                raw_blocks, chapter_of = retained, retained_chapters
+                warnings.append(
+                    f"intentionally skipped {len(skipped_content)} PDF bibliography/reference block(s); "
+                    "full source text is retained in skipped_content"
+                )
+        warnings.extend(table_reports)
 
         blocks: list[Block] = []
         counts: dict[int, int] = {}
@@ -952,6 +1227,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
             blocks=blocks,
             warnings=warnings,
             chapters=chapter_titles,
+            skipped_content=skipped_content,
         )
     finally:
         doc.close()

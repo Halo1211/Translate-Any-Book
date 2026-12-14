@@ -245,6 +245,36 @@
   id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, font simbol yang terbaca sebagai huruf, kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
   example: "false"
   default: "true"
+"extraction.follow_epub_links":
+  en: "Follow local EPUB links to XHTML descriptions outside the reading order and attach their text to the chapter that links to them. External web links are never opened."
+  id: "Ikuti tautan lokal EPUB ke uraian XHTML di luar urutan baca dan tambahkan teksnya ke bab yang menautkannya. Tautan web eksternal tidak pernah dibuka."
+  example: "false"
+  default: "true"
+"extraction.preserve_superscripts":
+  en: "Keep EPUB <sup> footnotes and citations visibly superscripted through translation and export. Turn off only if your reader cannot display Unicode superscript characters."
+  id: "Pertahankan catatan kaki dan sitasi <sup> EPUB sebagai superskrip yang terlihat selama penerjemahan dan ekspor. Matikan hanya jika pembaca Anda tidak dapat menampilkan karakter superskrip Unicode."
+  example: "false"
+  default: "true"
+"extraction.repair_pdf_chapters":
+  en: "Use deeper PDF contents entries or clearly printed chapter openers when bookmarks are too broad, and skip citation-only bibliography sections. Skipped source text is retained in the preparation record and reported."
+  id: "Gunakan entri daftar isi PDF yang lebih dalam atau pembuka bab tercetak yang jelas saat penanda terlalu luas, dan lewati bagian bibliografi yang hanya berisi sitasi. Teks sumber yang dilewati tetap disimpan dalam catatan persiapan dan dilaporkan."
+  example: "false"
+  default: "true"
+"extraction.repair_pdf_glyphs":
+  en: "Conservatively repair known damaged PDF ligature glyphs before translation. Every substitution is reported; uncertain text is left unchanged."
+  id: "Perbaiki secara hati-hati glif ligatur PDF yang rusak dan dikenali sebelum penerjemahan. Setiap penggantian dilaporkan; teks yang meragukan dibiarkan."
+  example: "false"
+  default: "true"
+"extraction.glyph_vocabulary":
+  en: "Optional list of words you have verified in this book. TAB may use these words as evidence when a PDF glyph is missing; it never invents a repair from a guess alone."
+  id: "Daftar opsional kata yang sudah Anda verifikasi di buku ini. TAB dapat memakai kata tersebut sebagai bukti saat glif PDF hilang; TAB tidak memperbaiki hanya berdasarkan tebakan."
+  example: "[inflammatory, refined]"
+  default: "[]"
+"extraction.repair_pdf_table_symbols":
+  en: "Re-read PDF table cells from positioned font spans and remap only recognized symbol fonts. Numeric evidence is checked before a cell is changed."
+  id: "Baca ulang sel tabel PDF dari rentang font berposisi dan petakan ulang hanya font simbol yang dikenali. Bukti angka diperiksa sebelum sel diubah."
+  example: "false"
+  default: "true"
 "extraction.repair_tables":
   en: "Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported."
   id: "Susun ulang kolom tabel PDF yang mencurigakan dari kata dan posisinya di halaman. Susunan baru hanya dipakai jika semua kata asli tetap ada; perbaikan yang ditolak akan dilaporkan."

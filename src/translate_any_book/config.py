@@ -44,7 +44,11 @@ DEFAULTS: dict = {
         "glossary": None,
     },
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
-                   "repair_pdf_reading_order": True, "repair_text": True, "repair_continuations": False,
+                   "repair_pdf_reading_order": True, "repair_text": True,
+                   "follow_epub_links": True, "preserve_superscripts": True,
+                   "repair_pdf_chapters": True, "repair_pdf_glyphs": True,
+                   "repair_pdf_table_symbols": True, "glyph_vocabulary": [],
+                   "repair_continuations": False,
                    "repair_tables": True, "review_tables_with_ai": True,
                    "incremental_upgrade": True, "split_ratio_gate": True,
                    "layout_detector": {"enabled": False, "python": None, "device": "auto", "conf": 0.25},
@@ -199,11 +203,20 @@ def _type_problems(d: dict) -> list[str]:
     semantic = sec("merge").get("semantic_enabled")
     if semantic is not None and not isinstance(semantic, bool):
         errs.append("merge.semantic_enabled must be true or false")
-    for key in ("repair_tables", "review_tables_with_ai", "repair_continuations", "incremental_upgrade",
+    for key in ("repair_tables", "review_tables_with_ai", "follow_epub_links",
+                "preserve_superscripts", "repair_pdf_chapters", "repair_pdf_glyphs",
+                "repair_pdf_table_symbols", "repair_text", "repair_pdf_reading_order",
+                "strip_watermarks", "repair_continuations", "incremental_upgrade",
                 "split_ratio_gate"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"extraction.{key} must be true or false (got {v!r})")
+    vocabulary = sec("extraction").get("glyph_vocabulary")
+    if vocabulary is not None and (
+        not isinstance(vocabulary, list)
+        or any(not isinstance(word, str) or not word.strip() for word in vocabulary)
+    ):
+        errs.append("extraction.glyph_vocabulary must be a list of non-empty words")
     for key in ("bilingual", "figures", "layout_fix", "highlight", "audit_emphasis", "figure_audit",
                 "typography", "summary", "visual_check", "render_colspan",
                 "caption_alignment", "preserve_user_edits", "audit_book_gate", "image_gap_review", "output_checks",
