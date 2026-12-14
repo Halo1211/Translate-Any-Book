@@ -872,13 +872,36 @@ def cmd_open(args):
 
 def cmd_coverage(args):
     from .enrich import coverage_report
-    from .extraction import extract
-    from .prepare import load_document
+    from .prepare import load_document, prepare_document
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
-    doc = load_document(s.workspace / "jobs" / jid / "document.json") or extract(db.job(jid)["source_path"])
-    r = coverage_report(db, jid, doc)
+    doc = load_document(s.workspace / "jobs" / jid / "document.json")
+    settings_data = getattr(s, "data", {})
+    if doc is None:
+        doc = prepare_document(db.job(jid)["source_path"], settings_data.get("extraction", {}), ocr=False)
+    notes_dir = None
+    output_root = s.workspace / "output"
+    if output_root.is_dir():
+        for manifest_path in output_root.glob("*/manifest.json"):
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if manifest.get("job") == jid:
+                notes_dir = manifest_path.parent
+                break
+    extraction_settings = settings_data.get("extraction", {})
+    box_count_measured = not (
+        str(getattr(doc, "format", "")).lower() == "pdf"
+        and extraction_settings.get("repair_text") is False
+    )
+    if hasattr(s, "data"):
+        r = coverage_report(
+            db, jid, doc, notes_dir=notes_dir, box_count_measured=box_count_measured
+        )
+    else:  # compatibility for external embedding callers with a minimal settings shim
+        r = coverage_report(db, jid, doc)
     not_measured = False
     if r.get("source_problem"):
         ext_line = (f"Extraction: NOT CHECKED - the original file cannot be read any more ({r['source_problem']}).\n"
@@ -893,10 +916,29 @@ def cmd_coverage(args):
                     f"found ({r['missing_from_extraction']} missing)")
     out(args, r, ext_line + "\n"
                  f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
-                 f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)")
+                 f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)"
+                 + _coverage_box_line(r.get("box_counts")))
+    box_counts = r.get("box_counts")
     bad = (r.get("source_problem") or r["missing_from_extraction"] or r["untranslated_count"]
-           or r["number_mismatch_count"] or not_measured)
+           or r["number_mismatch_count"] or not_measured
+           or (box_counts is not None and (
+               box_counts.get("missing") or box_counts.get("source") is None
+               or (box_counts.get("source", 0) > 0 and box_counts.get("notes") is None)
+           )))
     return EXIT_GATE if bad else EXIT_OK
+
+
+def _coverage_box_line(box_counts):
+    """Human-readable source-to-note box check appended to tab coverage."""
+    if not box_counts:
+        return ""
+    source, notes = box_counts.get("source"), box_counts.get("notes")
+    if source is None:
+        return f"\nBoxes: source count not measured ({box_counts.get('problem') or 'box detection is disabled'})."
+    if notes is None:
+        return f"\nBoxes: {source} in source; notes not checked ({box_counts.get('problem') or 'not available'})."
+    missing = box_counts.get("missing") or 0
+    return f"\nBoxes: {source} in source, {notes} in notes ({missing} missing)."
 
 
 def cmd_merge(args):

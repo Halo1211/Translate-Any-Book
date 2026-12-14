@@ -154,6 +154,22 @@ def test_html(tmp_path):
     assert doc.blocks[4].text == "Tail paragraph."
 
 
+def test_html_box_markup_extracts_title_and_members(tmp_path):
+    p = _write(
+        tmp_path,
+        "boxed.html",
+        b"<html><body><h1>Chapter</h1><div class='box-info'>"
+        b"<h3>Box title</h3><p>First member.</p><p>Second member.</p>"
+        b"</div><p>Outside.</p></body></html>",
+    )
+    doc = extract(p)
+    boxes = [block for block in doc.blocks if block.kind == "box"]
+    assert [(block.text, block.level) for block in boxes] == [
+        ("Box title", 0), ("First member.", 1), ("Second member.", 1)
+    ]
+    assert [block.text for block in doc.blocks if block.kind == "paragraph"] == ["Outside."]
+
+
 # --------------------------------------------------------------------------- #
 # EPUB
 # --------------------------------------------------------------------------- #
@@ -214,6 +230,35 @@ def test_epub(tmp_path):
     # ids reset per chapter
     assert chapter_one[0].id == "c001-b0001"
     assert chapter_two[0].id == "c002-b0001"
+
+
+def test_epub_box_markup_extracts_as_box_blocks(tmp_path):
+    from ebooklib import epub
+
+    book = epub.EpubBook()
+    book.set_identifier("box-id")
+    book.set_title("Box EPUB")
+    book.set_language("en")
+    chapter = epub.EpubHtml(title="Chapter", file_name="chapter.xhtml", lang="en")
+    chapter.content = (
+        "<html><body><h1>Chapter</h1><aside><h2>Safety box</h2>"
+        "<p>Keep this member.</p><p>And this member.</p></aside>"
+        "<p>Outside content.</p></body></html>"
+    )
+    book.add_item(chapter)
+    book.toc = (chapter,)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = ["nav", chapter]
+    path = tmp_path / "boxed.epub"
+    epub.write_epub(str(path), book)
+
+    doc = extract(path)
+    boxes = [block for block in doc.blocks if block.kind == "box"]
+    assert [(block.text, block.level) for block in boxes] == [
+        ("Safety box", 0), ("Keep this member.", 1), ("And this member.", 1)
+    ]
+    assert any(block.text == "Outside content." and block.kind == "paragraph" for block in doc.blocks)
 
 
 # --------------------------------------------------------------------------- #

@@ -13,7 +13,7 @@ import re
 import statistics
 import zipfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF (the `fitz` module name is deprecated)
@@ -405,6 +405,7 @@ def _extract_txt_md(text: str, path: Path, fmt: str, sha: str,
 
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _IGNORE_TAGS = {"script", "style", "head", "title", "meta", "link", "base", "noscript"}
+_BOX_CLASS = re.compile(r"^box(?:$|[-_a-z0-9])", re.I)
 _CONTAINER_TAGS = {
     "html", "body", "div", "section", "article", "main", "header", "footer",
     "nav", "aside", "ul", "ol", "figure", "blockquote", "dl", "dt", "dd",
@@ -455,7 +456,7 @@ def _split_nested_figures(el) -> tuple[str, list[str]]:
     return clone.get_text(" ", strip=True), captions
 
 
-def _walk_html(builder: _Builder, node) -> None:
+def _walk_html(builder: _Builder, node, *, in_box: bool = False) -> None:
     from bs4 import NavigableString
 
     buf: list[str] = []
@@ -479,9 +480,38 @@ def _walk_html(builder: _Builder, node) -> None:
         if name == "br":
             buf.append(" ")
             continue
+        classes = child.get("class") or []
+        if isinstance(classes, str):
+            classes = classes.split()
+        is_box = name == "aside" or (
+            name in ("div", "section") and any(_BOX_CLASS.match(str(c)) for c in classes)
+        )
+        if is_box:
+            flush()
+            first = len(builder.blocks)
+            _walk_html(builder, child, in_box=True)
+            # Keep the source order/content, but preserve the marked container as
+            # the same title/member structure used by the PDF box repair.
+            box_blocks = builder.blocks[first:]
+            title_index = next(
+                (i for i, block in enumerate(box_blocks) if block.kind != "image"),
+                None,
+            )
+            for i, block in enumerate(box_blocks):
+                if block.kind == "image":
+                    continue
+                builder.blocks[first + i] = replace(
+                    block,
+                    kind="box",
+                    level=0 if i == title_index else 1,
+                )
+            continue
         if name in _HEADING_TAGS:
             flush()
-            builder.emit("heading", child.get_text(" ", strip=True), level=int(name[1]))
+            if in_box:
+                builder.emit("paragraph", child.get_text(" ", strip=True))
+            else:
+                builder.emit("heading", child.get_text(" ", strip=True), level=int(name[1]))
             continue
         if name in ("p", "li"):
             flush()
@@ -510,7 +540,7 @@ def _walk_html(builder: _Builder, node) -> None:
             continue
         if name in _CONTAINER_TAGS:
             flush()
-            _walk_html(builder, child)
+            _walk_html(builder, child, in_box=in_box)
             continue
         # inline / unknown element: flatten its text into the current paragraph
         text = child.get_text(" ", strip=True)

@@ -249,7 +249,8 @@ def _source_pages(doc):
 # coverage: every sentence of the ORIGINAL source must be in the export
 # --------------------------------------------------------------------------- #
 
-def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
+def coverage_report(ledger, job_id, doc, limit: int = 40, notes_dir=None,
+                    box_count_measured: bool = True) -> dict:
     """Prove completeness in two steps that never compare different languages.
 
     1. Extraction: every sentence of the ORIGINAL file (PDF page text / EPUB xhtml) is found among the
@@ -262,9 +263,12 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
     src_words: list[str] = []
     blocks_on_page: dict[int, list[str]] = {}
     for b in doc.blocks:
-        src_words.extend(_norm_words(b.text))
-        if b.page is not None:
-            blocks_on_page.setdefault(int(b.page), []).append(b.id)
+        text = b.get("text", "") if isinstance(b, dict) else b.text
+        page = b.get("page") if isinstance(b, dict) else b.page
+        block_id = b.get("id", "") if isinstance(b, dict) else b.id
+        src_words.extend(_norm_words(text))
+        if page is not None:
+            blocks_on_page.setdefault(int(page), []).append(block_id)
     gram_positions = _gram_positions(src_words)
 
     total = found = skipped = 0
@@ -304,6 +308,52 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
             if _numbers(b.get("text", "")) != _numbers(t):
                 number_mismatch.append({"block_id": b["id"], "page": b.get("page"), "chunk": c["id"]})
 
+    source_box_count = sum(
+        1 for block in doc.blocks
+        if (block.get("kind") if isinstance(block, dict) else getattr(block, "kind", None)) == "box"
+        and int((block.get("level", 0) if isinstance(block, dict)
+                 else getattr(block, "level", 0)) or 0) == 0
+    ) if box_count_measured else None
+    notes_box_count = None
+    box_count_problem = None
+    if notes_dir is not None:
+        from pathlib import Path
+        root = Path(notes_dir)
+        if root.is_dir():
+            notes_box_count = 0
+            for note in root.rglob("*.md"):
+                relative_parts = {part.lower() for part in note.relative_to(root).parts}
+                if (note.name == "00 - Layout report.md"
+                        or "formats" in relative_parts or ".layout-backup" in relative_parts):
+                    continue
+                try:
+                    content = note.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                notes_box_count += sum(
+                    1 for line in content.splitlines()
+                    for match in [re.match(r"^[ \t]*>[ \t]*\[!([^\]]+)\]", line)]
+                    if match
+                    if match.group(1).strip().lower() == "note"
+                )
+        else:
+            box_count_problem = "exported notes directory is unavailable"
+    else:
+        box_count_problem = "exported notes were not found"
+    box_counts = {
+        "source": source_box_count,
+        "notes": notes_box_count,
+        "missing": (
+            max(0, source_box_count - notes_box_count)
+            if notes_box_count is not None and source_box_count is not None else None
+        ),
+        "extra": (
+            max(0, notes_box_count - source_box_count)
+            if notes_box_count is not None and source_box_count is not None else None
+        ),
+        "problem": box_count_problem,
+    }
+
     return {
         "source_problem": source_problem,
         "source_has_text": source_has_text,
@@ -320,6 +370,7 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
         "untranslated_count": len(untranslated),
         "number_mismatch": number_mismatch[:limit],
         "number_mismatch_count": len(number_mismatch),
+        "box_counts": box_counts,
     }
 
 

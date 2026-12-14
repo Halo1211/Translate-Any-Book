@@ -119,7 +119,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.ocr.endpoint` | Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost). | `http://127.0.0.1:11434` | `http://127.0.0.1:11434` |
 | `extraction.ocr.model` | Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`). | `null` | `qwen2.5vl:7b` |
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
-| `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
+| `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, EPUB boxes marked by div/aside, symbol fonts read as letters, and glued words. Every repair is reported and no text is dropped. | `true` | `false` |
 
 ## Results (export)
 
@@ -129,7 +129,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.split` | 'book' = one file for the whole book. 'chapter' = one file per chapter (handy for long books). | `book` | `chapter` |
 | `export.bilingual` | Show the original text under every translated paragraph, so you can compare them while reading. | `false` | `true` |
 | `export.figures` | Copy the book's pictures and tables into the output and place each one in the section it belongs to, with its caption. | `true` | `false` |
-| `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
+| `export.layout_fix` | After export, the layout team checks every note (broken lists and boxes, empty headings, duplicate pictures, accidental code blocks) and fixes only safe issues without deleting words. It compares source and note box counts; remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
 

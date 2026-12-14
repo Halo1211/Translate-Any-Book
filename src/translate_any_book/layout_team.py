@@ -2,9 +2,8 @@
 
 Three layers, all deterministic unless a provider is explicitly supplied:
 
-1. ``audit_markdown`` - ID'd structural checks (LAY001..LAY010).
-2. ``fix_markdown`` - safe automatic fixes; the word multiset of the note is
-   asserted to stay identical (a glued duplicate heading may lose its repeat once).
+1. ``audit_markdown`` - ID'd structural checks (LAY001..LAY011).
+2. ``fix_markdown`` - safe automatic fixes; no existing word may be removed.
 3. ``ai_fix`` - optional AI structure fixer with the legacy word guard; accepted
    answers are cached by the sha256 of the chunk.
 
@@ -28,7 +27,7 @@ from pathlib import Path
 from .providers import parse_json
 
 RULE_IDS = ("LAY001", "LAY002", "LAY003", "LAY004", "LAY005",
-            "LAY006", "LAY007", "LAY008", "LAY009", "LAY010")
+            "LAY006", "LAY007", "LAY008", "LAY009", "LAY010", "LAY011")
 
 REPORT_NOTE = "00 - Layout report.md"
 BACKUP_DIR = ".layout-backup"
@@ -42,6 +41,8 @@ _TABLE_ROW = re.compile(r"^\s*\|")
 _CODE_ACCIDENT = re.compile(r"^(?:\t| {4,})\S")
 _CAPTION = re.compile(r"^\*(?!\*)[^*].*\*\s*$")
 _DUP_PREFIX = re.compile(r"^(\w[\w'’.-]*(?:\s+\w[\w'’.-]*){1,5})\s+\1(?=\W|$)", re.IGNORECASE)
+_CALLOUT = re.compile(r"^[ \t]*>[ \t]*\[!([^\]]+)\][ \t]*(.*?)[ \t]*$")
+_SOURCE_MARKER = re.compile(r"^\s*<!--\s*src:", re.I)
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".pdf"}
 
 
@@ -91,6 +92,15 @@ def _next_nonblank(lines: list[str], index: int) -> int | None:
     while j < len(lines) and not lines[j].strip():
         j += 1
     return j if j < len(lines) else None
+
+
+def _note_callout_count(text: str) -> int:
+    count = 0
+    for line in text.splitlines():
+        match = _CALLOUT.match(line)
+        if match and match.group(1).strip().lower() == "note":
+            count += 1
+    return count
 
 
 def _starts_with_words(text: str, phrase: str) -> bool:
@@ -252,6 +262,27 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
         if not skip[i] and _LIST.match(line) and len(line) > 600:
             add("LAY010", i, f"very long list line ({len(line)} chars)")
 
+    # LAY011 - a box callout has no title, or the source marker/member immediately
+    # after its title escaped the blockquote. Keep this deliberately local so
+    # ordinary prose and intentional blockquotes are not reclassified.
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _CALLOUT.match(line)
+        if not match:
+            continue
+        if not match.group(2).strip():
+            add("LAY011", i, "box broken: empty callout title")
+        j = i + 1
+        if j >= len(lines) or skip[j] or not lines[j].strip():
+            continue
+        following = lines[j]
+        if _SOURCE_MARKER.match(following) or (
+            not following.lstrip().startswith((">", "#", "|", "```", "~~~", "<"))
+            and not _LIST.match(following)
+        ):
+            add("LAY011", j, "box broken: callout member line outside its callout")
+
     findings.sort(key=lambda f: (f["line"], f["rule_id"]))
     return findings
 
@@ -360,26 +391,55 @@ def _fix_lay007(md: str) -> tuple[str, Counter]:
     return "\n".join(out), Counter()
 
 
+def _fix_lay011(md: str) -> tuple[str, Counter]:
+    """Repair empty callout labels and pull an immediately escaped member back inside.
+
+    The only added word is the visible fallback title ``Note``. No existing word
+    is removed or rewritten; adding a quote marker is purely structural.
+    """
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _CALLOUT.match(line)
+        if not match:
+            continue
+        if not match.group(2).strip():
+            lines[i] = line.rstrip() + " Note"
+        j = i + 1
+        if j >= len(lines) or skip[j] or not lines[j].strip():
+            continue
+        following = lines[j]
+        if _SOURCE_MARKER.match(following) or (
+            not following.lstrip().startswith((">", "#", "|", "```", "~~~", "<"))
+            and not _LIST.match(following)
+        ):
+            lines[j] = "> " + following.lstrip()
+    return "\n".join(lines), Counter()
+
+
 _FIXERS = {
     "LAY001": _fix_lay001,
     "LAY002": _fix_lay002,
     "LAY003": _fix_lay003,
     "LAY004": _fix_lay004,
     "LAY007": _fix_lay007,
+    "LAY011": _fix_lay011,
 }
 # LAY003 (repeated words) is report-only: layout may change how text looks, never delete words.
-_FIX_ORDER = ("LAY001", "LAY002", "LAY004", "LAY007")
+_FIX_ORDER = ("LAY001", "LAY002", "LAY004", "LAY007", "LAY011")
 
 
 def fix_markdown(md: str) -> tuple[str, list[str]]:
-    """Apply the safe fixes (LAY001/002/003/004/007).
+    """Apply safe deterministic layout fixes without deleting any existing words.
 
-    Returns ``(fixed_md, applied_rule_ids)``. The word multiset is asserted to
-    stay identical; LAY003 is the only rule allowed to lose words, and only the
-    once-repeated heading words it removed.
+    Returns ``(fixed_md, applied_rule_ids)``. LAY011 may add the fallback callout
+    title ``Note`` when the original title is empty; all original words must stay.
     """
     before = _words(md)
     removed: Counter = Counter()
+    allowed_added: Counter = Counter()
     applied: list[str] = []
     text = md
     for rule_id in _FIX_ORDER:
@@ -387,12 +447,14 @@ def fix_markdown(md: str) -> tuple[str, list[str]]:
         if new != text:
             applied.append(rule_id)
             removed.update(lost)
+            if rule_id == "LAY011":
+                allowed_added.update(_words(new) - _words(text))
         text = new
     after = _words(text)
-    extra = after - before
     lost = before - after
-    assert not extra, f"layout fix added words: {dict(extra)}"
+    extra = after - before
     assert not lost and not removed, f"layout fix removed words: {dict(lost or removed)}"
+    assert not (extra - allowed_added), f"layout fix added unexpected words: {dict(extra - allowed_added)}"
     return text, applied
 
 
@@ -545,6 +607,20 @@ def _render_report(report: dict) -> str:
              f"- Notes changed: {totals['changed']}",
              f"- AI chunks sent: {totals['ai_chunks']}",
              f"- Remaining findings: {totals['remaining']}", ""]
+    box_count = report.get("box_count") or {}
+    lines += ["## Box count", ""]
+    if not box_count.get("measured"):
+        lines += ["- Source box count: not available; box coverage was not measured.", ""]
+    else:
+        lines.append(f"- Boxes in source: {box_count['source']}")
+        lines.append(f"- Boxes in notes: {box_count['notes']}")
+        if box_count.get("missing"):
+            lines.append(f"- Missing boxes: {box_count['missing']} (reported; not silently omitted)")
+        if box_count.get("extra"):
+            lines.append(f"- Extra callout boxes in notes: {box_count['extra']}")
+        if not box_count.get("missing") and not box_count.get("extra"):
+            lines.append("- Box counts match.")
+        lines.append("")
     for entry in report["notes"]:
         lines += [f"## {entry['note']}", ""]
         if entry["fixed"]:
@@ -560,13 +636,15 @@ def _render_report(report: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20) -> dict:
+def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20,
+                    source_box_count: int | None = None) -> dict:
     """Audit an exported Obsidian vault, fix notes in place and write the layout report.
 
     Deterministic fixes always run (atomic writes, the original note is copied to
     ``<vault>/.layout-backup/``). When ``ai`` is given (a provider, a callable
     chunk->chunk, or ``{"provider", "model", "timeout"}``), remaining flagged
-    chunks are offered to it, at most ``max_ai_chunks`` requests.
+    chunks are offered to it, at most ``max_ai_chunks`` requests. When supplied,
+    ``source_box_count`` is compared with Obsidian note callouts and reported.
     """
     vault = Path(vault_dir)
     if not vault.is_dir():
@@ -610,7 +688,26 @@ def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20) 
 
     report = {"vault": str(vault),
               "notes": entries,
+              "box_count": {
+                  "measured": source_box_count is not None,
+                  "source": int(source_box_count) if source_box_count is not None else None,
+                  "notes": sum(
+                      _note_callout_count((vault / Path(entry["note"])).read_text(
+                          encoding="utf-8", errors="replace"
+                      )) for entry in entries
+                      if entry["note"].lower().endswith(".md")
+                      and "formats/" not in entry["note"].replace("\\", "/").lower()
+                  ),
+                  "missing": 0,
+                  "extra": 0,
+              },
               "totals": {"notes": len(entries), "changed": totals["changed"],
-                         "remaining": totals["remaining"], "ai_chunks": totals["ai_chunks"]}}
+                          "remaining": totals["remaining"], "ai_chunks": totals["ai_chunks"]}}
+    if report["box_count"]["measured"]:
+        delta = report["box_count"]["source"] - report["box_count"]["notes"]
+        report["box_count"]["missing"] = max(0, delta)
+        report["box_count"]["extra"] = max(0, -delta)
+        if delta:
+            report["totals"]["remaining"] += 1
     _atomic_write(vault / REPORT_NOTE, _render_report(report), "\n")
     return report

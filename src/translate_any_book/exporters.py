@@ -369,6 +369,11 @@ def _md_block(
             main = f"![]({asset_prefix}{info[0]}){marker}"
         else:
             main = f"*[image: {text or 'missing'}]*{marker}"
+    elif kind == "box":
+        if int(block.get("level") or 0) == 0:
+            main = f"> [!note] {text}{marker}"
+        else:
+            main = "\n".join(f"> {line}" for line in (text + marker).split("\n"))
     else:
         main = f"{text}{marker}"
 
@@ -380,10 +385,47 @@ def _md_block(
 
 def _md_chapter(chapter: dict, index: int, asset_prefix: str, bilingual: bool) -> str:
     parts = [f"## {_chapter_title(chapter, index)}", ""]
-    for block_index, block in enumerate(_blocks(chapter)):
+    blocks = _blocks(chapter)
+    block_index = 0
+    while block_index < len(blocks):
+        block = blocks[block_index]
+        if _kind(block) == "box":
+            level = int(block.get("level") or 0)
+            if level == 0:
+                end = block_index + 1
+                while (end < len(blocks) and _kind(blocks[end]) == "box"
+                       and int(blocks[end].get("level") or 0) > 0):
+                    end += 1
+                parts.append(_md_box_group(blocks[block_index:end], bilingual))
+                block_index = end
+                parts.append("")
+                continue
         parts.append(_md_block(block, block_index, asset_prefix, bilingual))
         parts.append("")
+        block_index += 1
     return "\n".join(parts)
+
+
+def _md_box_group(blocks: list[dict], bilingual: bool) -> str:
+    """Keep box title, members and bilingual source inside one Markdown callout."""
+    if not blocks:
+        return ""
+    def quote(text: str) -> list[str]:
+        return ["> " + line for line in (text or "").split("\n")]
+
+    title = blocks[0]
+    marker = f" {UNVERIFIED_MARKER}" if _is_unverified(title) else ""
+    title_lines = _text(title).split("\n")
+    lines = [f"> [!note] {title_lines[0]}{marker}"]
+    lines.extend("> " + line for line in title_lines[1:])
+    if bilingual and _source(title):
+        lines.extend("> *" + line + "*" for line in _source(title).split("\n"))
+    for member in blocks[1:]:
+        member_marker = f" {UNVERIFIED_MARKER}" if _is_unverified(member) else ""
+        lines.extend(quote(_text(member) + member_marker))
+        if bilingual and _source(member):
+            lines.extend("> *" + line + "*" for line in _source(member).split("\n"))
+    return "\n".join(lines)
 
 
 def _markdown_document(book: dict, chapters: list[dict], asset_prefix: str, bilingual: bool) -> str:
@@ -418,8 +460,20 @@ def _obsidian_note(book: dict, chapter: dict, index: int, asset_prefix: str, bil
     parts = [_yaml_front_matter(meta), f"# {_chapter_title(chapter, index)}", ""]
     if _is_draft(book):
         parts += [f"> **{DRAFT_NOTICE}**", ""]
-    for block_index, block in enumerate(_blocks(chapter)):
-        parts.append(_md_block(block, block_index, asset_prefix, bilingual, wikilinks=True))
+    blocks = _blocks(chapter)
+    block_index = 0
+    while block_index < len(blocks):
+        block = blocks[block_index]
+        if _kind(block) == "box" and int(block.get("level") or 0) == 0:
+            end = block_index + 1
+            while (end < len(blocks) and _kind(blocks[end]) == "box"
+                   and int(blocks[end].get("level") or 0) > 0):
+                end += 1
+            parts.append(_md_box_group(blocks[block_index:end], bilingual))
+            block_index = end
+        else:
+            parts.append(_md_block(block, block_index, asset_prefix, bilingual, wikilinks=True))
+            block_index += 1
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
@@ -508,6 +562,10 @@ img { max-width: 100%; height: auto; }
 pre { background: #f5f5f5; border: 1px solid #ddd; padding: .6em; white-space: pre-wrap; }
 code { font-family: Consolas, monospace; }
 blockquote { margin: .5em 0; padding-left: .8em; border-left: 3px solid #ccc; color: #555; }
+aside.box { border: 1px solid #7890a8; background: #f1f5f9; padding: .65em .9em;
+            margin: .8em 0; break-inside: avoid; }
+.box-title { font-weight: 700; margin-top: 0; }
+.box-member:last-child { margin-bottom: 0; }
 """.strip()
 
 
@@ -574,6 +632,8 @@ def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
             main = f'<figure><img src="{src}" alt="{_esc(text or "image")}"/>{marker}</figure>'
         else:
             main = f'<p class="caption">[image: {_esc(text or "missing")}]{marker}</p>'
+    elif kind == "box":
+        main = f"<p>{_esc(text)}{marker}</p>"
     else:
         main = f"<p>{_esc(text)}{marker}</p>"
 
@@ -616,14 +676,53 @@ def _html_blocks(blocks: Iterable[dict], image_src, bilingual: bool) -> str:
             parts.append(_render_list_tree(pending))
             pending.clear()
 
-    for index, block in enumerate(blocks):
+    all_blocks = list(blocks)
+    index = 0
+    while index < len(all_blocks):
+        block = all_blocks[index]
+        if _kind(block) == "box":
+            flush()
+            level = int(block.get("level") or 0)
+            if level == 0:
+                members = []
+                end = index + 1
+                while (end < len(all_blocks) and _kind(all_blocks[end]) == "box"
+                       and int(all_blocks[end].get("level") or 0) > 0):
+                    members.append((end, all_blocks[end]))
+                    end += 1
+                parts.append(_html_box(block, members, image_src, bilingual))
+                index = end
+                continue
+            parts.append(_html_box(None, [(index, block)], image_src, bilingual))
+            index += 1
+            continue
         if _kind(block) == "list_item":
             pending.append((_list_level(block), _html_list_inner(block, index, image_src, bilingual)))
         else:
             flush()
             parts.append(_html_block(block, index, image_src, bilingual))
+        index += 1
     flush()
     return "\n".join(parts)
+
+
+def _html_box(title: dict | None, members: list[tuple[int, dict]], image_src, bilingual: bool) -> str:
+    """Render a title and its level-1 members as one visible HTML/EPUB/PDF box."""
+    parts = ['<aside class="box">']
+    if title is not None:
+        title_text = _esc(_text(title))
+        marker = (
+            f' <small class="unverified">{_esc(UNVERIFIED_MARKER)}</small>'
+            if _is_unverified(title) else ""
+        )
+        parts.append(f'<p class="box-title"><strong>{title_text}{marker}</strong></p>')
+        source = _source(title)
+        if bilingual and source:
+            parts.append(f'<blockquote class="source"><em>{_esc(source)}</em></blockquote>')
+    for index, member in members:
+        parts.append(f'<div class="box-member">{_html_block(member, index, image_src, bilingual)}</div>')
+    parts.append("</aside>")
+    return "".join(parts)
 
 
 def _html_document(book: dict, chapters: list[dict], image_src, bilingual: bool) -> str:
@@ -801,6 +900,11 @@ def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
     elif kind == "image":
         info = _image_info(block, index)
         lines += [f"[image: {info[0] if info else (text or 'missing')}]{marker}", ""]
+    elif kind == "box":
+        if int(block.get("level") or 0) == 0:
+            lines += [f"+--- BOX: {text}{marker} ---+"]
+        else:
+            lines += ["| " + line for line in (text + marker).split("\n")]
     else:
         lines += [text + marker, ""]
 
@@ -819,9 +923,57 @@ def _txt_document(book: dict, chapters: list[dict], bilingual: bool) -> str:
     for index, chapter in enumerate(chapters):
         title = _chapter_title(chapter, index)
         lines += [title, "-" * len(title), ""]
-        for block_index, block in enumerate(_blocks(chapter)):
-            lines += _txt_block(block, block_index, bilingual)
+        blocks = _blocks(chapter)
+        block_index = 0
+        while block_index < len(blocks):
+            block = blocks[block_index]
+            if _kind(block) == "box":
+                level = int(block.get("level") or 0)
+                if level == 0:
+                    members = []
+                    end = block_index + 1
+                    while (end < len(blocks) and _kind(blocks[end]) == "box"
+                           and int(blocks[end].get("level") or 0) > 0):
+                        members.append(blocks[end])
+                        end += 1
+                    lines += _txt_box_group(block, members, bilingual)
+                    block_index = end
+                    continue
+                lines += _txt_box_group(None, [block], bilingual)
+            else:
+                lines += _txt_block(block, block_index, bilingual)
+            block_index += 1
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _txt_box_group(title: dict | None, members: list[dict], bilingual: bool) -> list[str]:
+    """A plain-text box with an explicit border and preserved bilingual source lines."""
+    title_text = _text(title) if title is not None else "Box"
+    marker = f" {UNVERIFIED_MARKER}" if title is not None and _is_unverified(title) else ""
+    inner_lines = [title_text + marker]
+    if title is not None and bilingual and _source(title):
+        inner_lines.extend("(source) " + line for line in _source(title).splitlines())
+    for member in members:
+        inner_lines.extend((_text(member) + (f" {UNVERIFIED_MARKER}" if _is_unverified(member) else "")).splitlines())
+        if bilingual and _source(member):
+            inner_lines.extend("(source) " + line for line in _source(member).splitlines())
+    width = max(24, max((len(line) for line in inner_lines), default=0) + 4)
+    border = "+" + "-" * (width - 2) + "+"
+    output = [border, "| " + (title_text + marker).ljust(width - 4) + " |", border]
+    if title is not None and bilingual and _source(title):
+        output.extend("| " + line.ljust(width - 4) + " |"
+                      for line in ("(source) " + _source(title)).splitlines())
+    for member in members:
+        text = _text(member)
+        if _is_unverified(member):
+            text += f" {UNVERIFIED_MARKER}"
+        for line in text.splitlines() or [""]:
+            output.append("| " + line)
+        if bilingual and _source(member):
+            output.extend("| (source) " + line for line in _source(member).splitlines())
+    output.append(border)
+    output.append("")
+    return output
 
 
 # ---------------------------------------------------------------------------
@@ -986,6 +1138,20 @@ def _w_paragraph(runs: str = "", style: str | None = None) -> str:
     return f"<w:p>{ppr}{runs}</w:p>"
 
 
+def _w_box_paragraph(runs: str) -> str:
+    """A shaded paragraph with a complete border so boxes remain visible in Word."""
+    borders = (
+        '<w:pBdr><w:top w:val="single" w:sz="6" w:space="2" w:color="7890A8"/>'
+        '<w:left w:val="single" w:sz="6" w:space="8" w:color="7890A8"/>'
+        '<w:bottom w:val="single" w:sz="6" w:space="2" w:color="7890A8"/>'
+        '<w:right w:val="single" w:sz="6" w:space="8" w:color="7890A8"/></w:pBdr>'
+    )
+    shading = '<w:shd w:val="clear" w:color="auto" w:fill="EAF1F8"/>'
+    spacing = '<w:spacing w:before="80" w:after="80"/>'
+    ppr = f"<w:pPr>{spacing}{shading}{borders}</w:pPr>"
+    return f"<w:p>{ppr}{runs}</w:p>"
+
+
 def _w_list_paragraph(runs: str, level: int) -> str:
     ilvl = max(0, min(8, level - 1))
     ppr = (
@@ -1054,6 +1220,12 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, str]], rels: lis
     if bilingual and kind != "heading" and source:
         source_xml = _w_paragraph(_w_run_multiline(source, italic=True, color="777777"))
 
+    if kind == "box":
+        title = int(block.get("level") or 0) == 0
+        main = _w_box_paragraph(_w_run_multiline(text, bold=title) + marker)
+        if bilingual and source:
+            main += _w_box_paragraph(_w_run_multiline(source, italic=True, color="777777"))
+        return main
     if kind == "heading":
         level = _level(block)
         return _w_paragraph(_w_run(text) + marker, style=f"Heading{level}")
@@ -1202,6 +1374,13 @@ def _build_epub(
     eb.add_author("Translate Any Book")
 
     images_added: dict[str, str] = {}
+    stylesheet = _epub.EpubItem(
+        uid="tab-box-style",
+        file_name="style/tab.css",
+        media_type="text/css",
+        content=CSS.encode("utf-8"),
+    )
+    eb.add_item(stylesheet)
 
     def add_image(block: dict, index: int) -> str | None:
         info = _image_info(block, index)
@@ -1228,6 +1407,7 @@ def _build_epub(
             lang=str(book.get("language") or "id"),
         )
         item.content = content
+        item.add_item(stylesheet)
         eb.add_item(item)
         items.append(item)
 
