@@ -96,11 +96,14 @@ def mineru_setup_commands() -> list[str]:
 
 
 def _rapidocr_installed() -> bool:
-    try:
-        importlib.import_module("rapidocr_onnxruntime")
-        return True
-    except Exception:
-        return False
+    from .ocr_quality import rapidocr_package_info
+    return rapidocr_package_info()["installed"]
+
+
+def rapidocr_setup_command() -> str:
+    """Copyable command for installing the current English/Latin-capable package."""
+    python = r".\.venv-ocr\Scripts\python.exe" if os.name == "nt" else "./.venv-ocr/bin/python"
+    return f'{python} -m pip install "rapidocr>=3"'
 
 
 def inspect_engines(*, hardware: dict | None = None, config: dict | None = None) -> dict:
@@ -121,15 +124,17 @@ def inspect_engines(*, hardware: dict | None = None, config: dict | None = None)
     gpu_values = [g.get("vram_gb") for g in (hardware or {}).get("gpus", []) if isinstance(g, dict)]
     gpu_gb = max((float(v) for v in gpu_values if isinstance(v, (int, float))), default=0.0)
     mineru = _mineru_installed(config.get("layout_detector"))
-    rapid = _rapidocr_installed()
+    from .ocr_quality import rapidocr_package_info
+    rapid_info = rapidocr_package_info()
     result = {
         "mineru": {"installed": mineru, "model_present": None, "gpu_gb": gpu_gb,
                    "available": mineru},
         "ollama": {"installed": bool(shutil.which("ollama")) or ollama_ok, "running": ollama_ok,
                    "model_present": model_present, "models": models, "vision_models": vision_models,
                    "gpu_gb": gpu_gb, "available": ollama_ok and model_present},
-        "rapidocr": {"installed": rapid, "model_present": None, "gpu_gb": gpu_gb,
-                     "available": rapid},
+        "rapidocr": {**rapid_info, "installed": rapid_info["installed"], "model_present": None,
+                     "gpu_gb": gpu_gb, "available": rapid_info["installed"],
+                     "setup_command": rapidocr_setup_command()},
         "gpu_gb": gpu_gb,
     }
     recommendation = recommend_engine(hardware=hardware, status=result)
@@ -410,16 +415,6 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
     return results, failure
 
 
-def _rapidocr_instance():
-    module = importlib.import_module("rapidocr_onnxruntime")
-    return module.RapidOCR()
-
-
-def _rapid_text(engine, image_path) -> str:
-    from .ocr_quality import _engine_text
-    return _engine_text(engine(str(image_path)), min_score=0.5)
-
-
 def _render_page(pdf, page_no: int, dpi: int, directory: Path) -> Path:
     page = pdf[page_no - 1]
     target = directory / f"page-{page_no:04d}.png"
@@ -427,16 +422,30 @@ def _render_page(pdf, page_no: int, dpi: int, directory: Path) -> Path:
     return target
 
 
-def _rapidocr_pages(pdf_path, pages: list[int], dpi: int) -> dict[int, dict]:
-    engine = _rapidocr_instance()
+def _rapidocr_pages(pdf_path, pages: list[int], dpi: int, *, repair_reading_order: bool = True) -> dict[int, dict]:
+    from .ocr_quality import _rapidocr_instance, rapidocr_text
+    engine, package = _rapidocr_instance()
+    if engine is None:
+        raise RuntimeError("neither rapidocr>=3 nor rapidocr_onnxruntime could be initialized")
     results = {}
     with pymupdf.open(str(pdf_path)) as pdf, tempfile.TemporaryDirectory(prefix="tab-rapidocr-") as work:
         root = Path(work)
         for page_no in pages:
             try:
                 png = _render_page(pdf, page_no, dpi, root)
-                results[page_no] = {"text": _rapid_text(engine, png), "error": None, "junk": False,
-                                    "confidence": None}
+                text, quality = rapidocr_text(engine(str(png)), repair_reading_order=repair_reading_order)
+                package = getattr(engine, "package", package)
+                item = {"text": text, "error": None, "junk": False, "confidence": None,
+                        "rapidocr_package": package, "reading_order": quality}
+                warnings = []
+                if quality.get("warning"):
+                    warnings.append(quality["warning"])
+                if quality.get("low_confidence"):
+                    warnings.append(
+                        f"{quality['low_confidence']} low-confidence RapidOCR line(s) were retained")
+                if warnings:
+                    item["warning"] = "; ".join(warnings)
+                results[page_no] = item
             except Exception as exc:
                 results[page_no] = {"text": "", "error": f"{type(exc).__name__}: {exc}",
                                     "junk": False, "confidence": None}
@@ -485,7 +494,14 @@ def run_ocr(pdf_path, pages: list[int], cfg: dict | None = None, *, hardware: di
             if not status["rapidocr"]["installed"]:
                 failure = "RapidOCR is not installed"
             else:
-                results = _rapidocr_pages(pdf_path, pages, int(cfg.get("dpi", 200)))
+                results = _rapidocr_pages(
+                    pdf_path, pages, int(cfg.get("dpi", 200)),
+                    repair_reading_order=bool(cfg.get("repair_reading_order", True)))
+                actual_package = next((r.get("rapidocr_package") for r in results.values()
+                                       if r.get("rapidocr_package")), status["rapidocr"].get("package"))
+                report["package"] = actual_package
+                report["model"] = ("legacy default (Chinese + English)" if actual_package == "rapidocr_onnxruntime"
+                                   else "English/Latin (LangRec.EN)")
                 failure = next((r.get("error") for r in results.values() if r.get("error")), None)
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
@@ -566,7 +582,12 @@ def quality_check(pdf_path, pages: list[int], results: dict[int, dict], primary_
     second = None
     if primary_engine != "rapidocr":
         try:
-            second = ocr_quality.rapidocr_engine()
+            try:
+                second = ocr_quality.rapidocr_engine(
+                    repair_reading_order=bool(cfg.get("repair_reading_order", True)))
+            except TypeError:
+                # Keep the no-argument adapter seam usable by third-party wrappers.
+                second = ocr_quality.rapidocr_engine()
         except Exception:
             second = None
     if primary_engine == "rapidocr":

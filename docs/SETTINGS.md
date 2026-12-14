@@ -129,6 +129,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.ocr.model` | Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`). | `null` | `qwen2.5vl:7b` |
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
 | `extraction.ocr.figure_text` | Read labels and other visible text inside each exported figure with the configured local Ollama vision model. The original picture and its caption stay in the export. | `false` | `true` |
+| `extraction.ocr.repair_reading_order` | Use RapidOCR's detected text boxes to read columns top to bottom, left column first. Turn off to keep the engine's original order. All recognized text is retained. | `true` | `false` |
 | `extraction.layout_detector` | Use local DocLayout-YOLO to find figure and table boxes on PDF pages. It runs in a separate OCR Python environment; the older plugin detector remains a fallback. | `{enabled: false, device: auto, conf: 0.25}` | `{enabled: true, python: '.venv-ocr/Scripts/python.exe', device: auto, conf: 0.25}` |
 | `extraction.layout_detector.enabled` | Turn on the local DocLayout-YOLO subprocess detector for PDF figures and tables. | `false` | `true` |
 | `extraction.layout_detector.python` | Path to the Python interpreter in your OCR virtual environment. Leave empty to use .venv-ocr when present. | `automatic` | `.venv-ocr/Scripts/python.exe` |

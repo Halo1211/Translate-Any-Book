@@ -53,7 +53,8 @@ DEFAULTS: dict = {
                    "incremental_upgrade": True, "split_ratio_gate": True,
                    "layout_detector": {"enabled": False, "python": None, "device": "auto", "conf": 0.25},
                    "ocr": {"enabled": False, "engine": "auto", "endpoint": "http://127.0.0.1:11434",
-                           "model": None, "dpi": 200, "figure_text": False}},
+                           "model": None, "dpi": 200, "figure_text": False,
+                           "repair_reading_order": True}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
                "layout_fix": True, "highlight": True, "audit_emphasis": True, "figure_audit": True,
                "typography": True, "summary": False, "visual_check": False, "render_colspan": True,
@@ -245,6 +246,8 @@ def _type_problems(d: dict) -> list[str]:
         errs.append("extraction.ocr.enabled must be true or false")
     if ocr.get("figure_text") is not None and not isinstance(ocr["figure_text"], bool):
         errs.append("extraction.ocr.figure_text must be true or false")
+    if ocr.get("repair_reading_order") is not None and not isinstance(ocr["repair_reading_order"], bool):
+        errs.append("extraction.ocr.repair_reading_order must be true or false")
     if ocr.get("engine", "auto") not in ("auto", "mineru", "ollama", "rapidocr"):
         errs.append("extraction.ocr.engine must be auto, mineru, ollama or rapidocr")
     return errs

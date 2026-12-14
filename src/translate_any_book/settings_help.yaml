@@ -119,6 +119,11 @@
   id: "Baca label dan teks yang terlihat di dalam setiap gambar yang diekspor dengan model vision Ollama lokal yang dikonfigurasi. Gambar asli dan keterangannya tetap ada di hasil."
   example: "true"
   default: "false"
+"extraction.ocr.repair_reading_order":
+  en: "Use RapidOCR's detected text boxes to read columns top to bottom, left column first. Turn off to keep the engine's original order. All recognized text is retained."
+  id: "Gunakan kotak teks yang ditemukan RapidOCR untuk membaca kolom dari atas ke bawah, mulai dari kolom kiri. Matikan untuk mempertahankan urutan asli mesin. Semua teks yang dikenali tetap disimpan."
+  example: "false"
+  default: "true"
 "extraction.layout_detector":
   en: "Use local DocLayout-YOLO to find figure and table boxes on PDF pages. It runs in a separate OCR Python environment; the older plugin detector remains a fallback."
   id: "Gunakan DocLayout-YOLO lokal untuk menemukan kotak gambar dan tabel pada halaman PDF. Mesin berjalan di lingkungan Python OCR terpisah; detektor plugin lama tetap menjadi cadangan."

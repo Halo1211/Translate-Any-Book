@@ -270,22 +270,163 @@ def clean_ocr(text: str) -> tuple[str, dict]:
 # 2. cross_check - independent second engine
 # --------------------------------------------------------------------------- #
 
-def rapidocr_engine():
-    """Return a ``callable(png) -> text`` from rapidocr_onnxruntime, or ``None``.
-
-    The import is guarded: RapidOCR is an optional engine and TAB keeps working
-    without it (the caller then reports ``{"checked": False, ...}``).
-    """
+def rapidocr_package_info() -> dict:
+    """Describe the preferred local RapidOCR package, without loading models."""
     try:
-        module = importlib.import_module("rapidocr_onnxruntime")
-        engine = module.RapidOCR()
-    except Exception:  # noqa: BLE001 - absent package or missing model files
+        importlib.import_module("rapidocr")
+        return {"installed": True, "package": "rapidocr", "model": "English/Latin (LangRec.EN)"}
+    except Exception:  # noqa: BLE001 - optional dependency or one of its imports is absent
+        pass
+    try:
+        importlib.import_module("rapidocr_onnxruntime")
+        return {"installed": True, "package": "rapidocr_onnxruntime",
+                "model": "legacy default (Chinese + English)"}
+    except Exception:  # noqa: BLE001 - optional dependency or one of its imports is absent
+        return {"installed": False, "package": None, "model": None}
+
+
+def _rapidocr_instance():
+    """Create RapidOCR v3 with its Latin recognizer, falling back to the old package."""
+    try:
+        module = importlib.import_module("rapidocr")
+        typings = importlib.import_module("rapidocr.utils.typings")
+        engine = module.RapidOCR(params={"Rec.lang_type": typings.LangRec.EN})
+        package = "rapidocr"
+    except Exception:  # noqa: BLE001 - v3 is optional and its runtime may be incomplete
+        try:
+            module = importlib.import_module("rapidocr_onnxruntime")
+            return module.RapidOCR(), "rapidocr_onnxruntime"
+        except Exception:  # noqa: BLE001 - both optional implementations are unavailable
+            return None, None
+
+    def run(image):
+        nonlocal engine, package
+        try:
+            return engine(image)
+        except Exception:
+            if package != "rapidocr":
+                raise
+            legacy = importlib.import_module("rapidocr_onnxruntime")
+            engine = legacy.RapidOCR()
+            package = "rapidocr_onnxruntime"
+            run.package = package
+            return engine(image)
+
+    run.package = package
+    return run, package
+
+
+def _as_points(box):
+    """Normalize RapidOCR's polygon or xyxy box into numeric point pairs."""
+    if hasattr(box, "tolist"):
+        box = box.tolist()
+    if not isinstance(box, (list, tuple)):
+        return None
+    if len(box) == 4 and all(isinstance(value, (int, float)) for value in box):
+        x0, y0, x1, y1 = map(float, box)
+        return [(x0, y0), (x1, y1)]
+    points = []
+    for point in box:
+        if hasattr(point, "tolist"):
+            point = point.tolist()
+        if isinstance(point, (list, tuple)) and len(point) >= 2:
+            try:
+                points.append((float(point[0]), float(point[1])))
+            except (TypeError, ValueError):
+                return None
+    return points or None
+
+
+def _rapidocr_rows(output):
+    """Return (box, text, score) rows from v3 objects and legacy result tuples."""
+    if output is None:
+        return []
+    if isinstance(output, tuple) and len(output) == 2 and isinstance(output[1], (int, float)):
+        output = output[0]
+    if hasattr(output, "txts"):
+        raw_texts = output.txts
+        texts = list(raw_texts) if raw_texts is not None else []
+        raw_boxes = getattr(output, "boxes", None)
+        raw_scores = getattr(output, "scores", None)
+        boxes = list(raw_boxes) if raw_boxes is not None else []
+        scores = list(raw_scores) if raw_scores is not None else []
+        scores += [None] * (len(texts) - len(scores))
+        boxes += [None] * (len(texts) - len(boxes))
+        return [(box, str(text), score) for box, text, score in zip(boxes, texts, scores)
+                if str(text).strip()]
+    if isinstance(output, (list, tuple)):
+        rows = []
+        for item in output:
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], str):
+                rows.append((item[0], item[1], item[2] if len(item) > 2 else None))
+        return [(box, text, score) for box, text, score in rows if text.strip()]
+    return []
+
+
+def rapidocr_text(output, *, repair_reading_order: bool = True) -> tuple[str, dict]:
+    """Read every recognized row and optionally order two-column output by boxes.
+
+    Scores are reported but never used to discard text. If boxes are incomplete,
+    the engine's original row order is retained rather than guessing.
+    """
+    rows = _rapidocr_rows(output)
+    if not rows:
+        return _engine_text(output, min_score=0), {"ordered": False, "low_confidence": 0}
+    low_confidence = sum(
+        1 for _box, _text, score in rows
+        if isinstance(score, (int, float)) and score < 0.5
+    )
+    if not repair_reading_order:
+        return "\n".join(text for _box, text, _score in rows), {
+            "ordered": False, "low_confidence": low_confidence}
+    points = [_as_points(box) for box, _text, _score in rows]
+    if any(point is None for point in points):
+        return "\n".join(text for _box, text, _score in rows), {
+            "ordered": False, "low_confidence": low_confidence,
+            "warning": "some RapidOCR rows had no usable boxes; original row order was retained"}
+
+    positioned = []
+    for row, polygon in zip(rows, points):
+        xs, ys = [point[0] for point in polygon], [point[1] for point in polygon]
+        positioned.append((row[1], min(xs), max(xs), min(ys)))
+
+    centers = sorted((x0 + x1) / 2 for _text, x0, x1, _y in positioned)
+    gaps = [(centers[i + 1] - centers[i], i) for i in range(len(centers) - 1)]
+    width = max((x1 for _text, _x0, x1, _y in positioned), default=0)
+    split = max(gaps, default=(0, 0), key=lambda item: item[0])
+    threshold = (centers[split[1]] + centers[split[1] + 1]) / 2 if centers else 0
+    left_rows = [row for row in positioned if (row[1] + row[2]) / 2 < threshold]
+    right_rows = [row for row in positioned if (row[1] + row[2]) / 2 >= threshold]
+    gutter = min((row[1] for row in right_rows), default=0) - max(
+        (row[2] for row in left_rows), default=0)
+    is_columns = (len(positioned) >= 4 and split[0] >= max(24.0, width * 0.12)
+                  and gutter >= max(12.0, width * 0.02))
+    if is_columns:
+        left = sorted((row for row in positioned if (row[1] + row[2]) / 2 < threshold),
+                      key=lambda row: (row[3], row[1]))
+        right = sorted((row for row in positioned if (row[1] + row[2]) / 2 >= threshold),
+                       key=lambda row: (row[3], row[1]))
+        ordered = left + right
+    else:
+        ordered = sorted(positioned, key=lambda row: (row[3], row[1]))
+    return "\n".join(row[0] for row in ordered), {
+        "ordered": True, "columns": 2 if is_columns else 1, "low_confidence": low_confidence}
+
+
+def rapidocr_engine(*, repair_reading_order: bool = True):
+    """Return a callable backed by RapidOCR v3 or the legacy package, or ``None``."""
+    engine, package = _rapidocr_instance()
+    if engine is None:
         return None
 
     def run(png):
-        return _engine_text(engine(png), min_score=0.5)
+        output = engine(str(png))
+        run.package = getattr(engine, "package", package)
+        run.__name__ = run.package
+        return rapidocr_text(output, repair_reading_order=repair_reading_order)[0]
 
-    run.__name__ = "rapidocr_onnxruntime"
+    run.__name__ = package
+    run.package = package
     return run
 
 

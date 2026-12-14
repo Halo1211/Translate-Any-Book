@@ -176,6 +176,34 @@ def test_rapidocr_adapter_reads_texts(tmp_path, monkeypatch):
     assert "Dose 5 mg" in text and "second line" in text
 
 
+def test_rapidocr_v3_adapter_prefers_latin_recognizer(monkeypatch):
+    rapidocr = types.ModuleType("rapidocr")
+    rapidocr.__path__ = []
+    utils = types.ModuleType("rapidocr.utils")
+    utils.__path__ = []
+    typings = types.ModuleType("rapidocr.utils.typings")
+    typings.LangRec = SimpleNamespace(EN="english-latin")
+    captured = {}
+
+    class FakeRapidOCR:
+        def __init__(self, *, params):
+            captured["params"] = params
+
+        def __call__(self, _image):
+            return SimpleNamespace(boxes=[], txts=["Latin text"], scores=[0.99])
+
+    rapidocr.RapidOCR = FakeRapidOCR
+    monkeypatch.setitem(sys.modules, "rapidocr", rapidocr)
+    monkeypatch.setitem(sys.modules, "rapidocr.utils", utils)
+    monkeypatch.setitem(sys.modules, "rapidocr.utils.typings", typings)
+
+    engine = oq.rapidocr_engine()
+
+    assert engine is not None
+    assert engine.package == "rapidocr"
+    assert captured["params"] == {"Rec.lang_type": "english-latin"}
+
+
 # --------------------------------------------------------------------------- patch_numbers
 
 def test_patch_numbers_applies_when_second_and_third_agree():

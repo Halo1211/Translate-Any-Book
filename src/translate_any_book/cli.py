@@ -67,12 +67,14 @@ def cmd_doctor(args):
     from .providers import detect_installed
     s = _settings(args)
     hardware = scan()
-    from .ocr_engines import inspect_engines, mineru_setup_commands
+    from .ocr_engines import inspect_engines, mineru_setup_commands, rapidocr_setup_command
     ocr_engines = inspect_engines(hardware=hardware, config=s.data.get("extraction", {}))
     mineru_commands = mineru_setup_commands()
+    rapidocr_command = rapidocr_setup_command()
     rep = {"version": __version__, "python": sys.version.split()[0], "settings": str(s.path) if s.path else None,
            "settings_problems": config.validate(s), "hardware": hardware, "harnesses": detect_installed(),
            "ocr_engines": ocr_engines, "mineru_setup_commands": mineru_commands,
+           "rapidocr_setup_command": rapidocr_command,
            "workspace": str(s.workspace)}
     if args.json:
         return out(args, rep) or EXIT_OK
@@ -90,7 +92,13 @@ def cmd_doctor(args):
         model = "model present" if info.get("model_present") else (
             "model status n/a" if info.get("model_present") is None else "model missing")
         print(f"  {engine:<9} {installed}; {model}; GPU {info.get('gpu_gb') or 0:g} GB")
+        if engine == "rapidocr":
+            package = info.get("package") or "none detected"
+            model_name = info.get("model") or "none"
+            print(f"            package/model: {package} / {model_name}")
     print(f"Recommended OCR: {ocr_engines['recommended']} ({ocr_engines['reason']})")
+    print("RapidOCR English/Latin setup (recommended):")
+    print(f"  {rapidocr_command}")
     print("MinerU 4 local setup (download models before use):")
     for command in mineru_commands:
         print(f"  {command}")

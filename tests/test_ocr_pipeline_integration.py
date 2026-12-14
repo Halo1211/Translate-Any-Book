@@ -282,6 +282,78 @@ def test_scanned_page_pipeline_reports_mineru_failure_and_names_fallback(tmp_pat
     assert any("OCR engine: ollama" in warning for warning in result.warnings)
 
 
+def test_run_ocr_uses_rapidocr_boxes_for_column_order_and_keeps_low_scores(tmp_path, monkeypatch):
+    from translate_any_book import ocr_quality
+
+    pdf_path = tmp_path / "two-columns.pdf"
+    pdf = pymupdf.open()
+    pdf.new_page(width=600, height=800)
+    pdf.save(pdf_path)
+    pdf.close()
+
+    # Engine order is interleaved by rows, as on the scanned page. The second
+    # column must follow the complete first column, not alternate line by line.
+    rows = [
+        ([[390, 100], [560, 100], [560, 120], [390, 120]], "Right first", 0.99),
+        ([[40, 100], [210, 100], [210, 120], [40, 120]], "Left first", 0.99),
+        ([[390, 180], [560, 180], [560, 200], [390, 200]], "Right second", 0.99),
+        ([[40, 180], [210, 180], [210, 200], [40, 200]], "Left second", 0.2),
+    ]
+
+    class FakeEngine:
+        def __call__(self, _image):
+            return rows, 0.01
+
+    monkeypatch.setattr(ocr_quality, "_rapidocr_instance", lambda: (FakeEngine(), "rapidocr"))
+    monkeypatch.setattr(ocr_engines, "inspect_engines", lambda **kwargs: {
+        "mineru": {"installed": False, "available": False},
+        "ollama": {"available": False, "models": [], "vision_models": []},
+        "rapidocr": {"installed": True, "available": True, "package": "rapidocr",
+                     "model": "English/Latin (LangRec.EN)"},
+        "gpu_gb": 0,
+    })
+
+    results, report = ocr_engines.run_ocr(
+        pdf_path, [1], {"engine": "rapidocr", "dpi": 72, "repair_reading_order": True})
+
+    assert results[1]["text"] == "Left first\nLeft second\nRight first\nRight second"
+    assert "low-confidence" in results[1]["warning"]
+    assert results[1]["reading_order"]["columns"] == 2
+    assert report["package"] == "rapidocr"
+    assert report["model"] == "English/Latin (LangRec.EN)"
+
+
+def test_quality_check_uses_rapidocr_box_order_and_setting(tmp_path, monkeypatch):
+    from translate_any_book import ocr_quality
+
+    pdf_path = tmp_path / "quality-two-columns.pdf"
+    pdf = pymupdf.open()
+    page = pdf.new_page(width=600, height=800)
+    page.insert_text((40, 50), "Left first")
+    pdf.save(pdf_path)
+    pdf.close()
+    rows = [
+        ([[390, 100], [560, 100], [560, 120], [390, 120]], "Right first", 0.99),
+        ([[40, 100], [210, 100], [210, 120], [40, 120]], "Left first", 0.99),
+        ([[390, 180], [560, 180], [560, 200], [390, 200]], "Right second", 0.99),
+        ([[40, 180], [210, 180], [210, 200], [40, 200]], "Left second", 0.99),
+    ]
+
+    class FakeEngine:
+        def __call__(self, _image):
+            return rows, 0.01
+
+    monkeypatch.setattr(ocr_quality, "_rapidocr_instance", lambda: (FakeEngine(), "rapidocr"))
+    results = {1: {"text": "Left first\nLeft second\nRight first\nRight second",
+                   "error": None, "junk": False, "confidence": None}}
+    out = ocr_engines.quality_check(
+        pdf_path, [1], results, "ollama", {"dpi": 72, "repair_reading_order": True})
+
+    assert out[1]["quality"]["cross_check"]["secondary_text"] == (
+        "Left first\nLeft second\nRight first\nRight second")
+    assert out[1]["quality"]["cross_check"]["word_recall"] == 1
+
+
 def test_auto_engine_choice_requires_eight_gb_for_mineru():
     available = {
         "mineru": {"installed": True},
@@ -388,7 +460,8 @@ def test_doctor_reports_ocr_engine_recommendation_via_cli_main(tmp_path, capsys,
     monkeypatch.setattr("translate_any_book.ocr_engines.inspect_engines", lambda **kwargs: {
         "mineru": {"installed": True, "model_present": None, "gpu_gb": 10},
         "ollama": {"installed": False, "model_present": False, "gpu_gb": 10},
-        "rapidocr": {"installed": False, "model_present": None, "gpu_gb": 10},
+        "rapidocr": {"installed": True, "model_present": None, "gpu_gb": 10,
+                     "package": "rapidocr", "model": "English/Latin (LangRec.EN)"},
         "recommended": "mineru", "reason": "GPU has 10 GB and MinerU is installed",
     })
 
@@ -396,15 +469,21 @@ def test_doctor_reports_ocr_engine_recommendation_via_cli_main(tmp_path, capsys,
     report = json.loads(capsys.readouterr().out)
     assert report["ocr_engines"]["recommended"] == "mineru"
     assert report["ocr_engines"]["mineru"]["installed"] is True
+    assert report["ocr_engines"]["rapidocr"]["package"] == "rapidocr"
+    assert report["ocr_engines"]["rapidocr"]["model"] == "English/Latin (LangRec.EN)"
     assert any("pip install mineru" in command for command in report["mineru_setup_commands"])
     assert any("mineru-models-download" in command and "--tier standard" in command
                for command in report["mineru_setup_commands"])
     assert "mineru telemetry disable" in report["mineru_setup_commands"]
+    assert "rapidocr>=3" in report["rapidocr_setup_command"]
 
     assert cli.main(["--settings", str(settings_path), "doctor"]) == 0
     human_report = capsys.readouterr().out
     assert "mineru telemetry disable" in human_report
     assert "MinerU 4 local setup" in human_report
+    assert "RapidOCR English/Latin setup" in human_report
+    assert "rapidocr>=3" in human_report
+    assert "rapidocr / English/Latin (LangRec.EN)" in human_report
 
 
 def test_deepseek_ocr_models_get_their_short_prompt():
