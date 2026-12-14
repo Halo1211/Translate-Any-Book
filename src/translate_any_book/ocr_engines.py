@@ -303,18 +303,11 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
         detail = output_text(run)
         return f"{label} failed ({run.returncode})" + (f": {detail}" if detail else "")
 
-    # MinerU enables anonymous telemetry by default. Disable it before any
-    # server or parse command; do this once for each TAB OCR invocation.
-    try:
-        telemetry = invoke([*command, "telemetry", "disable"])
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {}, f"MinerU telemetry disable failed: {type(exc).__name__}: {exc}"
-    if telemetry.returncode:
-        return {}, failed_call("MinerU telemetry disable", telemetry)
-
     try:
         status = invoke([*command, "server", "status"])
-        server_running = status.returncode == 0
+        # "mineru server status" exits 0 even when it prints "Server is not running." (MinerU 4).
+        server_running = status.returncode == 0 and "not running" not in output_text(status).lower() \
+            and "not running" not in str(getattr(status, "stdout", "") or "").lower()
     except (OSError, subprocess.SubprocessError):
         server_running = False
 
@@ -327,6 +320,23 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
         if started.returncode:
             return {}, failed_call("MinerU server start", started)
         started_by_tab = bool(re.search(r"Server started \(PID \d+\)", str(started.stdout or "")))
+
+    # MinerU enables anonymous telemetry by default. Its "telemetry disable" command only works while the
+    # local server runs, so it is sent right after the server is up and before any parse.
+    telemetry_error = None
+    try:
+        telemetry = invoke([*command, "telemetry", "disable"])
+        if telemetry.returncode:
+            telemetry_error = failed_call("MinerU telemetry disable", telemetry)
+    except (OSError, subprocess.SubprocessError) as exc:
+        telemetry_error = f"MinerU telemetry disable failed: {type(exc).__name__}: {exc}"
+    if telemetry_error:
+        if started_by_tab:
+            try:
+                invoke([*command, "server", "stop"])
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return {}, telemetry_error
 
     results: dict[int, dict] = {}
     failure = None

@@ -149,10 +149,16 @@ def test_scanned_page_pipeline_runs_local_mineru_server_and_maps_absolute_pages(
     def fake_run(argv, **kwargs):
         nonlocal server_running, parse_attempts
         calls.append((argv, kwargs))
+        # Behaves like the real MinerU 4: status exits 0 even when stopped, and telemetry commands
+        # need a running server.
         if argv[1:] == ["telemetry", "disable"]:
-            return type("Proc", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            if not server_running:
+                return type("Proc", (), {"returncode": 1, "stdout": "",
+                                         "stderr": "Error: Local mineru server is not running."})()
+            return type("Proc", (), {"returncode": 0, "stdout": "telemetry disabled", "stderr": ""})()
         if argv[1:] == ["server", "status"]:
-            return type("Proc", (), {"returncode": 0 if server_running else 1, "stdout": "", "stderr": ""})()
+            return type("Proc", (), {"returncode": 0, "stderr": "",
+                                     "stdout": "Server is running." if server_running else "Server is not running."})()
         if argv[1:] == ["server", "start"]:
             server_running = True
             return type("Proc", (), {"returncode": 0, "stdout": "Server started (PID 456)", "stderr": ""})()
@@ -184,7 +190,10 @@ def test_scanned_page_pipeline_runs_local_mineru_server_and_maps_absolute_pages(
     assert "--json" in parse and "--wait" in parse
     assert "--remote" not in [arg for command in commands for arg in command]
     assert "--output-dir" not in parse and "--method" not in parse
-    assert commands.index(["mineru", "telemetry", "disable"]) < commands.index(["mineru", "server", "start"])
+    # MinerU only accepts "telemetry disable" while its server runs (verified on a real install):
+    # the server starts first, telemetry is disabled before the first parse.
+    first_parse = next(i for i, c in enumerate(commands) if c[1:2] == ["parse"])
+    assert commands.index(["mineru", "server", "start"]) < commands.index(["mineru", "telemetry", "disable"]) < first_parse
     assert commands.index(["mineru", "server", "stop"]) > commands.index(parse)
     assert parse_attempts == 2
     assert server_running is False
