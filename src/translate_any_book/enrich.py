@@ -28,6 +28,7 @@ import json
 import re
 import random
 import zipfile
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import pymupdf
@@ -35,7 +36,13 @@ import pymupdf
 from . import checks
 
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
-_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"\'\(])")
+# A sentence ends at ., ! or ? followed by whitespace and a non-lowercase word character (any script), and at
+# CJK full stops (which are followed by no space).  The old ASCII-only lookahead split no Chinese/Japanese/
+# Arabic/Cyrillic sentence at all (finding 30).
+_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[^\Wa-z])")
+_CJK_SENT_SPLIT = re.compile(r"(?<=[。！？])\s*")
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\uf900-\ufaff]")
 _STRUCTURAL_STARTS = ("#", "![[", "|", "---", "*")
 
 # Dose / frequency / energy / depth / duration: a number with its unit. Universal units live here; words for
@@ -61,8 +68,22 @@ _REFERENCE = re.compile(r"\bet al\b|\bdoi\b|https?://")
 
 
 def _norm_words(text: str) -> list[str]:
+    """Case-folded content words, Unicode aware (CJK characters become single tokens)."""
     text = re.sub(r"\s+", " ", text or "").casefold()
-    return [w for w in re.findall(r"[a-z0-9]+", text) if len(w) > 1]
+    out: list[str] = []
+    for token in _WORD.findall(text):
+        buf: list[str] = []
+        for ch in token:
+            if _CJK.match(ch):
+                if buf:
+                    out.append("".join(buf))
+                    buf = []
+                out.append(ch)
+            else:
+                buf.append(ch)
+        if buf:
+            out.append("".join(buf))
+    return [w for w in out if _CJK.match(w) or len(w) > 1]
 
 
 def _bigrams(words):
@@ -74,25 +95,91 @@ def _trigrams(words):
 
 
 def _signature(sentence: str):
-    """Numbers + length signature of a sentence: canonical numbers and word count."""
+    """Numbers + length signature of a sentence: canonical numbers and word count.
+
+    Kept for the report only.  It is NOT proof that text was extracted: two unrelated sentences of equal
+    length with the same numbers share a signature (finding 29).
+    """
     nums = tuple(sorted(m.replace(",", ".") for m in _NUM.findall(sentence or "")))
     return (nums, len(_norm_words(sentence)))
 
 
 def _sentences(text: str):
-    """Yield content sentences (>= 8 content words) from a block of text."""
+    """Yield content sentences (>= 8 content words/tokens) from a block of text."""
     text = re.sub(r"\s+", " ", text or "")
-    for s in _SENT_SPLIT.split(text):
+    parts: list[str] = []
+    for part in _CJK_SENT_SPLIT.split(text):
+        parts.extend(_SENT_SPLIT.split(part))
+    for s in parts:
         s = s.strip()
         if len(_norm_words(s)) >= 8:
             yield s
 
 
-def _is_reference_page(text: str) -> bool:
-    """Bibliography/reference pages are not book content (no book-specific rules)."""
-    if len(re.findall(r"\b(?:19|20)\d\d\b", text)) > 25:
+def _gram_positions(words: list[str]) -> dict[str, list[int]]:
+    positions: dict[str, list[int]] = {}
+    for i in range(len(words) - 2):
+        positions.setdefault(" ".join(words[i : i + 3]), []).append(i)
+    return positions
+
+
+def _ordered_evidence(sentence: str, words: list[str], positions: dict[str, list[int]],
+                      ratio: float = 0.9) -> bool:
+    """True only when *sentence* occurs in *words* in order.
+
+    Matching is against the document's token stream (never a global bag of words) and, when the text is not
+    byte-identical, against a local window around the rarest shared trigram.  Numbers and length alone never
+    count (finding 29).
+    """
+    w = _norm_words(sentence)
+    n = len(w)
+    if n == 0:
         return True
-    return _REFERENCE.search(text) is not None
+    if n < 3:
+        return " ".join(w) in " ".join(words)
+    grams = [(i, " ".join(w[i : i + 3])) for i in range(n - 2)]
+    grams = [(i, g) for i, g in grams if g in positions]
+    if not grams:
+        return False
+    grams.sort(key=lambda item: len(positions[item[1]]))
+    i, gram = grams[0]
+    checked = 0
+    for pos in positions[gram][:400]:
+        start = pos - i
+        if start < 0:
+            continue
+        window = words[start : start + n]
+        if tuple(window) == tuple(w):
+            return True
+        if abs(len(window) - n) <= max(2, n // 5):
+            checked += 1
+            if SequenceMatcher(None, w, window, autojunk=False).ratio() >= ratio:
+                return True
+            if checked >= 40:
+                break
+    return False
+
+
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+_REFERENCE = re.compile(r"\bet al\b|\bdoi\b|https?://", re.I)
+
+
+def _is_reference_page(text: str) -> bool:
+    """Bibliography/reference pages are not book content (no book-specific rules).
+
+    One URL, DOI or ``et al`` in normal prose is not proof of a bibliography: most measurable sentences must
+    look bibliographic before a page is skipped (finding 31).
+    """
+    text = text or ""
+    if len(_YEAR.findall(text)) > 25:
+        return True
+    sents = list(_sentences(text))
+    if sents:
+        # Cite markers only: bare years are ordinary prose in history books and must not skip a page.
+        ref_like = sum(1 for s in sents if _REFERENCE.search(s))
+        return len(sents) >= 2 and ref_like >= 0.6 * len(sents)
+    # No long sentence at all: only a dense run of citation markers is a bibliography.
+    return len(_REFERENCE.findall(text)) >= 3
 
 
 def _source_pages(doc):
@@ -173,39 +260,30 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
     from .checks import numbers as _numbers
 
     src_words: list[str] = []
-    src_signatures: set = set()
     blocks_on_page: dict[int, list[str]] = {}
     for b in doc.blocks:
         src_words.extend(_norm_words(b.text))
-        for s in _sentences(b.text):
-            src_signatures.add(_signature(s))
         if b.page is not None:
             blocks_on_page.setdefault(int(b.page), []).append(b.id)
-    vocab = set(src_words)
-    have2 = _bigrams(src_words)
-    have3 = _trigrams(src_words)
+    gram_positions = _gram_positions(src_words)
 
     total = found = skipped = 0
     missing = []
     source_problem = None
+    source_has_text = False
     try:
         pages = list(_source_pages(doc))
     except (OSError, zipfile.BadZipFile, KeyError) as e:   # original moved, deleted or replaced
         pages, source_problem = [], f"{type(e).__name__}: {e}"
     for where, page, text in pages:
+        if (text or "").strip():
+            source_has_text = True
         if _is_reference_page(text):
             skipped += 1
             continue
         for s in _sentences(text):
-            w = _norm_words(s)
-            grams = _trigrams(w)
-            if not grams:
-                continue
             total += 1
-            ok = (_signature(s) in src_signatures
-                  or len(grams & have3) >= 0.8 * len(grams)
-                  or len(_bigrams(w) & have2) >= 0.9 * len(_bigrams(w))
-                  or (len(w) >= 6 and sum(x in vocab for x in w) >= 0.97 * len(w)))
+            ok = _ordered_evidence(s, src_words, gram_positions)
             if ok:
                 found += 1
             else:
@@ -228,6 +306,7 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
 
     return {
         "source_problem": source_problem,
+        "source_has_text": source_has_text,
         "source_sentences": total,
         "found_in_extraction": found,
         "skipped_reference_pages": skipped,
@@ -302,11 +381,29 @@ def _ask_summary(provider, title: str, text: str):
     return pts
 
 
+def _measure_pairs(text: str) -> set[tuple[str, str]]:
+    """Normalized (number, unit) pairs, so a number from unrelated units cannot validate a dose (finding 32)."""
+    pairs: set[tuple[str, str]] = set()
+    for m in _MEASURE.finditer(text or ""):
+        number = re.sub(r"\s+", "", m.group(1)).replace(",", ".")
+        number = number.replace("\u2013", "-").replace("\u2014", "-")
+        pairs.add((number, m.group(2).casefold()))
+    return pairs
+
+
 def _numbers_ok(points: list[str], source_text: str) -> bool:
+    source_pairs = _measure_pairs(source_text)
     source_nums = {n.replace(",", ".") for n in _NUM.findall(source_text)}
     for p in points:
+        point_pairs = _measure_pairs(p)
+        if not point_pairs <= source_pairs:
+            return False
+        measured = {number for number, _unit in point_pairs}
         for n in _NUM.findall(p):
-            if n.replace(",", ".") not in source_nums:
+            n = n.replace(",", ".")
+            if n in measured:
+                continue
+            if n not in source_nums:
                 return False
     return True
 
@@ -328,7 +425,14 @@ def summarize_sections(book: dict, provider, min_chars: int = 800) -> dict:
                 continue
             title = section.get("title") or f"chapter {chapter.get('number')}"
             pts = _ask_summary(provider, title, text)
-            summaries[title] = pts if (pts is not None and _numbers_ok(pts, text)) else None
+            # Repeated headings ("Introduction" in several chapters) must not overwrite: give each a stable
+            # unique key (finding 33).
+            key = title
+            n = 2
+            while key in summaries:
+                key = f"{title} ({n})"
+                n += 1
+            summaries[key] = pts if (pts is not None and _numbers_ok(pts, text)) else None
     return summaries
 
 
@@ -336,12 +440,38 @@ def summarize_sections(book: dict, provider, min_chars: int = 800) -> dict:
 # emphasis: highlight measures, bold warning words
 # --------------------------------------------------------------------------- #
 
+_PROTECTED_RX = (
+    re.compile(r"`[^`\n]*`"),            # inline code
+    re.compile(r"\]\([^)\n]*\)"),        # Markdown link destinations: ](target)
+    re.compile(r"https?://[^\s<>()\[\]{}]+", re.I),  # bare URLs
+)
+_PLACEHOLDER = re.compile("\x00(\\d+)\x00")
+
+
+def _protect(line: str) -> tuple[str, list[str]]:
+    stored: list[str] = []
+
+    def stash(match):
+        stored.append(match.group(0))
+        return f"\x00{len(stored) - 1}\x00"
+
+    for rx in _PROTECTED_RX:
+        line = rx.sub(stash, line)
+    return line, stored
+
+
+def _restore(line: str, stored: list[str]) -> str:
+    return _PLACEHOLDER.sub(lambda m: stored[int(m.group(1))], line)
+
+
 def emphasize(text: str, langpack: dict) -> str:
     """Highlight measure spans (==...==) and bold warning words (**...**).
 
     ``langpack`` is a loaded language-pack dict; its ``warning_words`` list
     supplies the words to bold.  Structural lines (headings, images, tables,
-    rules, bullets) and lines already containing == are left untouched.
+    rules, bullets) and lines already containing == are left untouched.  URLs,
+    inline code and Markdown link targets are protected: highlighting must never
+    rewrite a link destination (finding 34).
     """
     words = [w for w in (langpack or {}).get("warning_words") or []]
     measure = _measure_rx((langpack or {}).get("measure_units") or []) if (langpack or {}).get("measure_units") \
@@ -358,10 +488,11 @@ def emphasize(text: str, langpack: dict) -> str:
         if stripped.startswith(_STRUCTURAL_STARTS) or "==" in line:
             out.append(line)
             continue
+        line, stored = _protect(line)
         line = measure.sub(r"==\g<0>==", line)
         if warn is not None:
             line = warn.sub(r"**\1**", line)
-        out.append(line)
+        out.append(_restore(line, stored))
     return "\n".join(out)
 
 
@@ -406,7 +537,33 @@ def _polish_payload(items):
     return "<<<SOURCE_JSON\n" + json.dumps(items, ensure_ascii=False) + "\nSOURCE_JSON>>>"
 
 
-def polish_sample(ledger, job_id, provider, n: int = 60) -> dict:
+def _job_languages(ledger, job_id, pick, src_lang=None, tgt_lang=None) -> tuple[str, str]:
+    """Source and target language packs, obtained independently (finding 28).
+
+    The source side comes from the job settings / explicit argument, or is detected from the SOURCE text.
+    It is never taken from the draft or from the detected target language, otherwise an English source and an
+    Indonesian draft would both be checked as Indonesian and lost English negations would pass.
+    """
+    job = ledger.job(job_id) or {}
+    try:
+        settings = json.loads(job.get("settings_json") or "{}")
+    except (TypeError, ValueError):
+        settings = {}
+    cfg = settings.get("translation") or {}
+    target = tgt_lang or cfg.get("target_language") or job.get("target_language") or "generic"
+    target = checks.pack_code(target)
+    source = src_lang or cfg.get("source_language") or "auto"
+    if str(source).strip().lower() not in ("", "auto"):
+        source = checks.pack_code(source)
+    else:
+        source = checks.detect_language([p["source"] for p in pick]) if pick else "generic"
+    if target == "generic" and pick:
+        target = checks.detect_language([p["draft"] for p in pick])
+    return source, target
+
+
+def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None = None,
+                  tgt_lang: str | None = None) -> dict:
     """Language-edit a random sample of translated paragraphs.
 
     Accept a polished block only if checks.check_block on the polished text adds
@@ -439,11 +596,11 @@ def polish_sample(ledger, job_id, provider, n: int = 60) -> dict:
     rng.shuffle(pool)
     pick = pool[: max(0, int(n))]
 
-    lang = checks.detect_language([p["draft"] for p in pick]) if pick else "generic"
+    lang, target_lang = _job_languages(ledger, job_id, pick, src_lang, tgt_lang)
     items = [{"id": p["id"], "source": p["source"], "draft": p["draft"]} for p in pick]
     prompt = (
         "<task>polish</task>\n"
-        f"You are a careful language editor polishing a translation into {lang}.\n"
+        f"You are a careful language editor polishing a translation into {target_lang}.\n"
         "Rewrite stiff or unnatural phrasing so it reads naturally. Keep the meaning "
         "exactly: do not add, remove, or change facts, numbers, units, names or "
         "negations. Leave correct text unchanged.\n\n"
@@ -469,8 +626,8 @@ def polish_sample(ledger, job_id, provider, n: int = 60) -> dict:
         new_text = polished.get(p["id"])
         if not new_text:
             continue
-        before = checks.check_block(p["block"], p["draft"], src_lang=lang, tgt_lang=lang)
-        after = checks.check_block(p["block"], new_text, src_lang=lang, tgt_lang=lang)
+        before = checks.check_block(p["block"], p["draft"], src_lang=lang, tgt_lang=target_lang)
+        after = checks.check_block(p["block"], new_text, src_lang=lang, tgt_lang=target_lang)
         new_sev = severe(after) - severe(before)
         if new_sev:
             report["rejected"].append(

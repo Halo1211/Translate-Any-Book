@@ -189,13 +189,45 @@ def extract(path: str | Path, *, max_bytes: int = 500_000_000) -> Document:
 # --------------------------------------------------------------------------- #
 
 
+def _split_pipes(line: str) -> list[str]:
+    """Split on unescaped pipes; ``\\|`` is a literal pipe and ``\\\\`` a literal backslash."""
+    cells: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in line:
+        if escaped:
+            if ch not in "|\\":
+                buf.append("\\")
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "|":
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if escaped:
+        buf.append("\\")
+    cells.append("".join(buf))
+    return cells
+
+
+def _escape_cell(cell: str) -> str:
+    return cell.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _join_cells(cells: list[str]) -> str:
+    return " | ".join(_escape_cell(cell) for cell in cells)
+
+
 def _split_table_row(line: str) -> list[str]:
     line = line.strip()
     if line.startswith("|"):
         line = line[1:]
-    if line.endswith("|"):
+    if line.endswith("|") and not line.endswith("\\|"):
         line = line[:-1]
-    return [_norm_inline(cell) for cell in line.split("|")]
+    return [_norm_inline(cell) for cell in _split_pipes(line)]
 
 
 def _is_sep_cell(cell: str) -> bool:
@@ -247,7 +279,7 @@ def _parse_md_items(text: str) -> list[tuple[str, str, int]]:
             for tl in table_lines:
                 cells = _split_table_row(tl)
                 if cells and not all(_is_sep_cell(cell) for cell in cells):
-                    rows.append(" | ".join(cells))
+                    rows.append(_join_cells(cells))
             if rows:
                 items.append(("table", "\n".join(rows), 0))
             continue
@@ -336,7 +368,7 @@ def _emit_table(builder: _Builder, table) -> None:
         cells = [_norm_inline(_split_nested_figures(cell)[0])
                  for cell in tr.find_all(["td", "th"])]
         if cells:
-            rows.append(" | ".join(cells))
+            rows.append(_join_cells(cells))
     if rows:
         builder.emit("table", "\n".join(rows))
 
@@ -820,7 +852,7 @@ def _docx_table_text(tbl: ET.Element) -> str:
             for tc in tr.findall(f"{_W}tc")
         ]
         if cells:
-            rows.append(" | ".join(cells))
+            rows.append(_join_cells(cells))
     return "\n".join(rows)
 
 

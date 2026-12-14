@@ -11,14 +11,18 @@ every block of every book is carried over, marked with the book it came from.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .pipeline import build_book
 
-_TITLE_NOISE = re.compile(r"[^a-z0-9]+")
+# Keep every Unicode letter/digit when normalizing a title: an ASCII-only pattern turned 序論 and 付録 into the
+# same empty title and merged unrelated chapters (finding 35).
+_TITLE_NOISE = re.compile(r"[\W_]+", re.UNICODE)
 
 
 def _norm_title(title: str) -> str:
-    return _TITLE_NOISE.sub(" ", str(title or "").strip().casefold()).strip()
+    text = unicodedata.normalize("NFKC", str(title or "")).casefold()
+    return _TITLE_NOISE.sub(" ", text).strip()
 
 
 def merge_books(job_ids, ledger, title: str) -> dict:
@@ -41,7 +45,10 @@ def merge_books(job_ids, ledger, title: str) -> dict:
     for job_id, job, book in books:
         label = job.get("title") or job_id
         for ch in book.get("chapters") or []:
-            key = _norm_title(ch.get("title")) or f"chapter {ch.get('number')}"
+            key = _norm_title(ch.get("title"))
+            if not key:
+                # A genuinely empty title must not make unrelated chapters look identical: keep them per source.
+                key = f"{job_id} chapter {ch.get('number')}"
             if key not in groups:
                 groups[key] = []
                 order.append(key)
@@ -61,7 +68,10 @@ def merge_books(job_ids, ledger, title: str) -> dict:
                     continue  # exact duplicate block: keep one copy
                 seen.add(dedupe_key)
                 nb = dict(b)
-                nb["text"] = f"{text} [{label}]" if text else text
+                # Provenance belongs in metadata: appending it to code or table text changes the program or the
+                # data (finding 36).  Prose keeps the visible label for readers.
+                if text and b.get("kind") not in ("code", "table"):
+                    nb["text"] = f"{text} [{label}]"
                 nb["book"] = label
                 blocks.append(nb)
         merged.append({"number": index, "title": chapter_title, "blocks": blocks})
