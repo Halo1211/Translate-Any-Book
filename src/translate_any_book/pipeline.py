@@ -261,7 +261,7 @@ class Engine:
         for block_id, (src_term, tgt_term) in learned:
             if term_used(translation.get(block_id, ""), tgt_term):
                 if record_lesson(self.s.workspace, job.get("source_sha256") or "", src_term, tgt_term,
-                                 chunk=chunk["id"]):
+                                 chunk=chunk["id"], target_language=job.get("target_language") or self.tgt_lang):
                     self.db.event(job_id, "lesson_learned", chunk=chunk["id"], source=src_term, target=tgt_term)
 
     def _translate(self, job_id, chunk):

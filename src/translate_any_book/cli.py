@@ -340,10 +340,27 @@ def _apply_selected_ocr(args, s, doc):
     if limit is not None:
         chunks = chunks[:max(0, limit)]
     spans = _pages_of_chunks(chunks)
-    if spans:                       # a fully scanned book has no page blocks yet: then every page is needed
+    if spans:
         pages = [p for p in pages if any(lo <= p <= hi for lo, hi in spans)]
-    cached = _reuse_cached_ocr(s, doc, pages)
-    doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
+        cached = _reuse_cached_ocr(s, doc, pages)
+        doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
+    elif limit is not None:
+        # A fully scanned book has no chunks until OCR runs. Read pages in order,
+        # stopping as soon as the requested number of chunks is available.
+        cached = _reuse_cached_ocr(s, doc, pages)
+        if cached is not None:
+            doc = cached
+        else:
+            for page in pages:
+                doc = read_scanned_pages(doc, args.book, ex, [page])
+                chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+                if sel:
+                    chunks = [c for c in chunks if c["chapter"] in sel]
+                if len(chunks) >= max(0, limit):
+                    break
+    else:
+        cached = _reuse_cached_ocr(s, doc, pages)
+        doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
     chunks = plan_chunks(doc, s.profile()["chunk_chars"])
     if sel:
         chunks = [c for c in chunks if c["chapter"] in sel]
@@ -498,7 +515,11 @@ def cmd_analyze(args):
     if not isinstance(answer, dict):
         print("The AI did not answer in the expected form; nothing was saved. Try again.", file=sys.stderr)
         return EXIT_ERR
-    p = bp.profile_from_answer(answer, title=doc.title, target=t["target_language"], route=route)
+    try:
+        p = bp.profile_from_answer(answer, title=doc.title, target=t["target_language"], route=route)
+    except ValueError as e:
+        print(f"The AI returned invalid analysis: {e}", file=sys.stderr)
+        return EXIT_ERR
     path = bp.save_profile(s.workspace, doc.source_sha256, p)
     _show_profile(p)
     print(f"\nSaved for your review: {path}")

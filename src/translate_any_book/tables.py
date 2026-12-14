@@ -427,8 +427,11 @@ def join_page_break_tables(document: Any) -> list[str]:
                 and end and _page(second) == end + 1):
             a, b = _table_rows(first), _table_rows(second)
             if a and b and _row_width(a) == _row_width(b) >= 2:
+                first_lines = [ln for ln in _text(first).split("\n") if ln.strip()]
                 lines = [ln for ln in _text(second).split("\n") if ln.strip()]
-                repeated = _tokens(_flatten([b[0]])) == _tokens(_flatten([a[0]])) and len(lines) > 1
+                # Only discard a header when its original text is identical. Token/bag
+                # equality can mistake a reordered (and meaningful) header for a repeat.
+                repeated = bool(first_lines and lines and lines[0] == first_lines[0] and len(lines) > 1)
                 merged = _text(first).rstrip("\n") + "\n" + "\n".join(lines[1:] if repeated else lines)
                 expected = _tokens(_text(first)) + _tokens(_text(second))
                 if repeated:
