@@ -634,6 +634,22 @@ def cmd_start(args):
                 return EXIT_PAUSED
         # only now (confirmed): scanned pages may be read by the local vision model, before chunking and the job
         doc, chunks = _apply_selected_ocr(args, s, doc)
+        if s.data.get("extraction", {}).get("repair_continuations", False):
+            from .prepare import repair_continuations
+            from .pipeline import plan_chunks
+            selected = _parse_chapters(getattr(args, "chapters", None))
+            cache_path = (s.workspace / "continuation-decisions" /
+                          f"{doc.source_sha256}.json")
+            repair_report = repair_continuations(
+                doc, _continuation_reviewers(s), cache_path, selected_chapters=selected,
+            )
+            if repair_report["applied"]:
+                print(f"Verified and joined {len(repair_report['applied'])} source continuation(s).")
+            elif repair_report.get("pending"):
+                print("No continuation was changed: reviewers did not agree or were unavailable.")
+            chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+            if selected:
+                chunks = [chunk for chunk in chunks if chunk["chapter"] in selected]
         job_id = db.create_job(doc, chunks, s.data["translation"]["target_language"], s.data,
                                force_new=bool(args.redo))
         from .prepare import save_document
@@ -661,6 +677,8 @@ def cmd_start(args):
             db, job_id, s.workspace / "output", document=doc,
             with_figures=ex.get("figures", True),
             layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+            audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
+            typography=ex.get("typography", True),
             crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
             visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
             table_ai=_role_ai(s, "vision") if extraction.get("review_tables_with_ai", True) else None,
@@ -820,8 +838,10 @@ def cmd_export(args):
             return EXIT_CONFIG
         from .prepare import load_document
         r = export_job(db, jid, Path(args.out) if args.out else s.workspace / "output", args.allow_unverified,
-                       document=load_document(s.workspace / "jobs" / jid / "document.json"),
-                       layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+                        document=load_document(s.workspace / "jobs" / jid / "document.json"),
+                        layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+                        audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
+                        typography=ex.get("typography", True),
                        crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
                        visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
                        table_ai=_role_ai(s, "vision") if s.data.get("extraction", {}).get(
@@ -933,6 +953,27 @@ def _role_enricher(s, role: str):
             return bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
 
     return RoutedProvider()
+
+
+def _continuation_reviewers(s):
+    """Return two privacy-approved distinct reviewer callbacks, or an empty list."""
+    from .providers import parse_json
+    bundles = [_role_ai(s, "reviewer_1"), _role_ai(s, "reviewer_2")]
+    if any(bundle is None for bundle in bundles):
+        return []
+    routes = {(bundle["provider_id"], bundle["model"]) for bundle in bundles}
+    if len(routes) < 2:
+        print("! extraction.repair_continuations: reviewer routes must be independent; skipped",
+              file=sys.stderr)
+        return []
+
+    def callback_for(bundle):
+        def review(prompt):
+            result = bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
+            return parse_json(str(getattr(result, "text", result)))
+        return review
+
+    return [callback_for(bundle) for bundle in bundles]
 
 
 def cmd_open(args):

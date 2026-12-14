@@ -1756,3 +1756,89 @@ def repair_assets(source_pdf, doc, manifest, asset_dir, *, layout_detector: dict
 
     _store_entries(manifest, final)
     return manifest, report
+
+
+_FIGURE_NUMBER = re.compile(
+    r"^\s*(?:figures?|figs?\.?|gambar|gbr\.?)\s*"
+    r"([A-Z]?\d+(?:\s*[.\-–]\s*[A-Z]?\d+)*(?:[a-z])?)",
+    re.I,
+)
+_FIGURE_REFERENCE = re.compile(
+    r"\b(?:figures?|figs?\.?|gambar|gbr\.?)\s*"
+    r"([A-Z]?\d+(?:\s*[.\-–]\s*[A-Z]?\d+)*(?:[a-z])?)",
+    re.I,
+)
+
+
+def audit_figure_inventory(doc, assets, notes_dir, *, with_figures=True) -> dict:
+    """Compare source figure captions/references with picture entries and final note embeds.
+
+    The audit reports gaps; it never removes or rewrites source text. In
+    particular, figure labels remain ordinary translated document blocks even
+    when they also appear in a rendered figure crop.
+    """
+    blocks = _blocks_of(doc) if doc is not None else []
+    captions = []
+    references = []
+    for block in blocks:
+        text = _block_text(block)
+        if not text:
+            continue
+        if is_figure_caption(text):
+            match = _FIGURE_NUMBER.match(text)
+            captions.append({
+                "block_id": _field(block, "id"),
+                "page": _field(block, "page"),
+                "number": re.sub(r"\s+", "", match.group(1)).casefold() if match else None,
+                "text": text,
+            })
+        for match in _FIGURE_REFERENCE.finditer(text):
+            references.append({
+                "block_id": _field(block, "id"),
+                "page": _field(block, "page"),
+                "number": re.sub(r"\s+", "", match.group(1)).casefold(),
+            })
+
+    entries = [entry for entry in (assets or []) if not _is_dropped(entry)]
+    caption_ids = {str(_entry_caption_id(entry)) for entry in entries if _entry_caption_id(entry)}
+    missing_caption_assets = [item for item in captions
+                              if item["block_id"] and str(item["block_id"]) not in caption_ids]
+    caption_numbers = {item["number"] for item in captions if item["number"]}
+    missing_references = [item for item in references
+                          if item["number"] not in caption_numbers]
+
+    embedded = set()
+    absent_files = []
+    for entry in entries:
+        name = _entry_file(entry)
+        path = Path(notes_dir) / "assets" / name
+        if not name or not path.is_file():
+            absent_files.append(name or str(_entry_id(entry)))
+        else:
+            embedded.add(name)
+    actual_embeds = set()
+    for note in Path(notes_dir).glob("[0-9][0-9][0-9]*.md"):
+        text = note.read_text(encoding="utf-8", errors="replace")
+        actual_embeds.update(re.findall(r"!\[\[assets/([^\]]+)\]\]", text))
+    not_placed = sorted(embedded - actual_embeds)
+    return {
+        "enabled": True,
+        "figures_requested": bool(with_figures),
+        "source_captions": len(captions),
+        "source_figure_references": len(references),
+        "placed_figure_entries": len(entries),
+        "vector_figure_entries": [str(_entry_id(entry)) for entry in entries
+                                  if _field(entry, "figure_source") == "vector-drawings"],
+        "vector_figure_labels": {
+            str(_entry_id(entry)): list(_field(entry, "figure_label_block_ids", []) or [])
+            for entry in entries if _field(entry, "figure_source") == "vector-drawings"
+        },
+        "missing_caption_assets": missing_caption_assets,
+        "references_without_source_caption": missing_references,
+        "missing_asset_files": absent_files,
+        "assets_not_embedded_in_notes": not_placed,
+        "source_label_blocks_retained": [
+            str(_field(block, "id")) for block in blocks
+            if _field(block, "id") is not None and _block_text(block)
+        ],
+    }

@@ -126,6 +126,12 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
     return doc
 
 
+def repair_continuations(doc: Document, reviewers, cache_path: str | Path, selected_chapters=None) -> dict:
+    """Run the opt-in two-reviewer source continuation repair after user confirmation."""
+    from .continuation import review_document
+    return review_document(doc, reviewers, cache_path, selected_chapters)
+
+
 def save_document(doc: Document, path: Path) -> None:
     atomic_write_text(path, json.dumps(asdict(doc), ensure_ascii=False))
 
