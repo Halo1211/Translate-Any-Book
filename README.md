@@ -20,7 +20,8 @@
   <a href="docs/GETTING_STARTED.md"><b>Getting started (illustrated)</b></a> ·
   <a href="docs/AI_TOOLS.md">Install an AI tool</a> ·
   <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a> ·
-  <a href="docs/README.md">All documentation</a>
+  <a href="docs/README.md">All documentation</a> ·
+  <a href="docs/id/MULAI.md">Panduan Bahasa Indonesia</a>
 </p>
 
 ---

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from translate_any_book import cli  # noqa: E402
 from translate_any_book.settings_tools import ALL_PRESETS as PRESETS  # noqa: E402
 
-DOCS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")])
+DOCS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(ROOT / "docs").glob("id/*.md")])
 
 
 def _subcommands():

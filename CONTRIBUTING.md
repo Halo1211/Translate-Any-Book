@@ -25,3 +25,21 @@ pytest -q
 - Keep API secrets out of settings, examples, logs, and test fixtures. Settings use environment variable names.
 
 Please describe what changed and how you checked it in your contribution.
+
+## Documentation
+
+- Pictures in `docs/images` are real captures. After changing what a command prints, run a real (or fake-provider)
+  translation of `examples/synthetic/field_guide.pdf` and re-make them:
+  `python scripts/capture_guide_screens.py --settings <that settings.yaml>`. The script masks user names and paths;
+  check every picture before committing.
+- `docs/SETTINGS.md` is generated: after editing `src/translate_any_book/settings_help.yaml` run
+  `python scripts/gen_settings_doc.py`.
+- `tests/test_docs.py` fails when a document mentions a command, option, preset, link or picture that does not
+  exist, or when `docs/SETTINGS.md` is out of date.
+
+## Reporting a bug
+
+Open an issue with: what you typed, what TAB printed (run the command again with `TAB_DEBUG=1` for details), your
+operating system and `tab --version`. **Never include your book's text, API keys or personal paths.** Security
+problems: see [SECURITY.md](SECURITY.md).
+

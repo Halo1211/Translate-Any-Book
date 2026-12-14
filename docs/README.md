@@ -11,6 +11,8 @@
 | [Settings reference](SETTINGS.md) | You want to change how TAB works (formats, speed, limits, privacy…). |
 | [Choosing models](MODEL_ROUTING.md) | You want a different AI to translate, check or judge, or use a ready-made preset. |
 
+**Bahasa Indonesia:** [Panduan singkat](id/MULAI.md).
+
 ## For AI assistants
 
 | Read this | When |

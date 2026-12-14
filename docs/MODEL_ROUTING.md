@@ -1,4 +1,27 @@
-# Example model routing
+# Choosing which AI does which job
+
+TAB gives each AI a **role**:
+
+| Role | Job | Needed? |
+|---|---|---|
+| `translator` | writes the first translation | yes |
+| `reviewer_1` | checks every translation | yes |
+| `reviewer_2` | a second, independent check | optional (the *medical* and *balanced* speed settings use it) |
+| `judge` | decides when a checker and the translator disagree | optional |
+| `vision` | checks the pictures cut out of the book | optional |
+| `layout` | tidies the layout of the notes | optional |
+
+The easiest way to choose is `tab setup`. For a ready-made choice, use a **preset**:
+
+| Preset | Translator → checker | For |
+|---|---|---|
+| `tab config preset free` | OpenCode free models | trying TAB at no cost (free models may store your text) |
+| `tab config preset cheap` | Codex → OpenCode | low cost |
+| `tab config preset quality` | Claude Code → Codex + OpenCode, Claude judge | best checking |
+| `tab config preset local` | Ollama → Ollama | nothing leaves your computer |
+| `tab config preset medical` | (keeps your AI choices) | medical books: two checkers, extra care with doses |
+
+`tab config undo` reverts a preset. The sections below show what each choice looks like inside `settings.yaml`.
 
 These examples use the `settings.yaml` structure. A role route is written as `provider-id:model-id`; `default` asks the CLI tool to use its own default. Model IDs can change, so check `tab models` and the provider's current documentation before relying on an ID. Configure the provider and its environment variable name in `providers` as needed.
 
