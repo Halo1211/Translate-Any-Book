@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,10 @@ from pathlib import Path
 import pymupdf
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_MINERU_PAGE_MARKER = re.compile(
+    r"(?im)^\s*(?:<!--\s*page\s*[:#-]?\s*(\d+)(?:\s+of\s+\d+)?\s*-->|"
+    r"#{1,3}\s*page\s+(\d+)\s*|page\s+(\d+)\s*:?\s*$)"
+)
 
 
 def _local_endpoint(endpoint: str) -> str:
@@ -72,6 +77,22 @@ def _mineru_installed(config: dict | None = None) -> bool:
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def mineru_setup_commands() -> list[str]:
+    """Copyable commands to install MinerU and its local standard-tier models."""
+    if os.name == "nt":
+        python = r".\.venv-ocr\Scripts\python.exe"
+        downloader = r".\.venv-ocr\Scripts\mineru-models-download.exe"
+    else:
+        python = "./.venv-ocr/bin/python"
+        downloader = "./.venv-ocr/bin/mineru-models-download"
+    return [
+        "python -m venv .venv-ocr",
+        f"{python} -m pip install mineru",
+        f"{downloader} --tier standard",
+        "mineru telemetry disable",
+    ]
 
 
 def _rapidocr_installed() -> bool:
@@ -147,8 +168,7 @@ def _ranges(pages: list[int]) -> list[tuple[int, int]]:
 
 def _markdown_to_page_map(markdown: str, pages: list[int]) -> dict[int, str]:
     """Map MinerU page markers to text while leaving Markdown tables intact."""
-    marker = re.compile(r"(?im)^\s*(?:<!--\s*page\s*[:#-]?\s*(\d+)\s*-->|#{1,3}\s*page\s+(\d+)\s*|page\s+(\d+)\s*:?\s*$)")
-    matches = list(marker.finditer(markdown))
+    matches = list(_MINERU_PAGE_MARKER.finditer(markdown))
     if not matches:
         return {pages[0]: markdown.strip()} if pages and markdown.strip() else {}
     result: dict[int, list[str]] = {}
@@ -263,24 +283,121 @@ def _run_mineru(pdf_path, pages: list[int], cfg: dict) -> tuple[dict[int, dict],
         command = [_ocr_python(python_cfg), "-m", "mineru"]
     else:
         return {}, "MinerU is not installed in the OCR environment"
-    output_dir = Path(tempfile.mkdtemp(prefix="tab-mineru-"))
+
+    def invoke(args, *, timeout=60, server_start=False):
+        kwargs = {
+            "capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace",
+            "timeout": timeout,
+        }
+        if server_start and os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            kwargs.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startupinfo)
+        return subprocess.run(args, **kwargs)
+
+    def output_text(run):
+        return str(getattr(run, "stderr", "") or getattr(run, "stdout", "") or "").strip()
+
+    def failed_call(label, run):
+        detail = output_text(run)
+        return f"{label} failed ({run.returncode})" + (f": {detail}" if detail else "")
+
+    # MinerU enables anonymous telemetry by default. Disable it before any
+    # server or parse command; do this once for each TAB OCR invocation.
+    try:
+        telemetry = invoke([*command, "telemetry", "disable"])
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {}, f"MinerU telemetry disable failed: {type(exc).__name__}: {exc}"
+    if telemetry.returncode:
+        return {}, failed_call("MinerU telemetry disable", telemetry)
+
+    try:
+        status = invoke([*command, "server", "status"])
+        server_running = status.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        server_running = False
+
+    started_by_tab = False
+    if not server_running:
+        try:
+            started = invoke([*command, "server", "start"], server_start=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {}, f"MinerU server start failed: {type(exc).__name__}: {exc}"
+        if started.returncode:
+            return {}, failed_call("MinerU server start", started)
+        started_by_tab = bool(re.search(r"Server started \(PID \d+\)", str(started.stdout or "")))
+
+    results: dict[int, dict] = {}
+    failure = None
     try:
         for lo, hi in _ranges(pages):
-            args = [*command, "parse", str(pdf_path), "--pages", f"{lo}-{hi}",
-                    "--output-dir", str(output_dir), "--method", "auto"]
-            env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-            try:
-                run = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                     errors="replace", timeout=1800, env=env,
-                                     creationflags=0x08000000 if os.name == "nt" else 0)
-            except (OSError, subprocess.SubprocessError) as exc:
-                return {}, f"MinerU could not run: {type(exc).__name__}: {exc}"
-            if run.returncode:
-                return {}, f"MinerU failed ({run.returncode}): {(run.stderr or run.stdout)[-500:]}"
-        return _mineru_outputs(output_dir, pages), None
+            page_range = list(range(lo, hi + 1))
+            deadline = time.monotonic() + 300
+            while True:
+                args = [*command, "parse", str(pdf_path), "--pages", f"{lo}-{hi}",
+                        "--json", "--wait", "1800"]
+                try:
+                    run = invoke(args, timeout=1860)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    failure = f"MinerU parse could not run: {type(exc).__name__}: {exc}"
+                    break
+                raw = str(getattr(run, "stdout", "") or "").strip()
+                try:
+                    response = json.loads(raw)
+                except (TypeError, ValueError):
+                    detail = output_text(run)
+                    if not raw:
+                        failure = "MinerU parse returned no JSON output" + (f": {detail}" if detail else "")
+                    else:
+                        failure = f"MinerU parse returned invalid JSON: {raw}"
+                    break
+
+                error = response.get("error") if isinstance(response, dict) else None
+                if isinstance(error, dict):
+                    code = str(error.get("code") or "unknown_error")
+                    message = str(error.get("message") or "no error message")
+                    if code == "quality_tier_unavailable" and time.monotonic() < deadline:
+                        time.sleep(min(5, max(0, deadline - time.monotonic())))
+                        continue
+                    failure = f"{code}: {message}"
+                    break
+                parsed = response.get("parse") if isinstance(response, dict) else None
+                content = response.get("content") if isinstance(response, dict) else None
+                if not isinstance(parsed, dict) or parsed.get("status") != "done":
+                    status_value = parsed.get("status") if isinstance(parsed, dict) else "missing"
+                    failure = f"MinerU parse did not complete (status: {status_value}): {raw}"
+                    break
+                markdown = content.get("content") if isinstance(content, dict) else None
+                if not isinstance(markdown, str):
+                    failure = f"MinerU parse returned no Markdown content: {raw}"
+                    break
+                if not markdown.strip():
+                    failure = "MinerU parse returned empty Markdown content"
+                    break
+                mapped = _markdown_to_page_map(markdown, page_range)
+                has_markers = bool(_MINERU_PAGE_MARKER.search(markdown))
+                for page, text in mapped.items():
+                    if text.strip():
+                        item = {"text": text, "error": None, "junk": False, "confidence": None}
+                        if not has_markers and len(page_range) > 1:
+                            item["warning"] = (
+                                "MinerU output had no page markers; all output retained on this page for review")
+                        results[page] = item
+                break
+            if failure:
+                break
     finally:
-        import shutil as _shutil
-        _shutil.rmtree(output_dir, ignore_errors=True)
+        if started_by_tab:
+            try:
+                stopped = invoke([*command, "server", "stop"])
+                if stopped.returncode:
+                    stop_failure = failed_call("MinerU server stop", stopped)
+                    failure = f"{failure}; {stop_failure}" if failure else stop_failure
+            except (OSError, subprocess.SubprocessError) as exc:
+                stop_failure = f"MinerU server stop failed: {type(exc).__name__}: {exc}"
+                failure = f"{failure}; {stop_failure}" if failure else stop_failure
+    return results, failure
 
 
 def _rapidocr_instance():
@@ -384,11 +501,10 @@ def run_ocr(pdf_path, pages: list[int], cfg: dict | None = None, *, hardware: di
                     primary_result = results.get(page_no)
                     if not primary_result or primary_result.get("error") or not (primary_result.get("text") or "").strip():
                         results[page_no] = fallback_result
+                report.setdefault("fallback_engines", []).append(fallback)
                 if not primary_success:
                     engine = fallback
                     report["engine"] = engine
-                else:
-                    report.setdefault("fallback_engines", []).append(fallback)
                 if fallback_report.get("model"):
                     report["model"] = fallback_report["model"]
                 report["warnings"].extend(fallback_report.get("warnings", []))
