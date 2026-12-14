@@ -11,11 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from translate_any_book import cli  # noqa: E402
 from translate_any_book.settings_tools import ALL_PRESETS as PRESETS  # noqa: E402
 
-# Task handoff files are not product documentation and can contain findings for commands intentionally not yet
-# implemented. Keep checking every maintained project document.
-_HANDOFF_FILES = {"TASK.md", "FINDINGS.md", "FIX_REPORT.md"}
-DOCS = sorted([p for p in [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"),
-                           *(ROOT / "docs").glob("id/*.md")] if p.name not in _HANDOFF_FILES])
+DOCS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(ROOT / "docs").glob("id/*.md")])
 
 
 def _subcommands():
