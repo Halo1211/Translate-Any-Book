@@ -91,7 +91,10 @@ def repository_root() -> Path:
 
 def collect_markdown(root: Path) -> list[Path]:
     root = Path(root)
-    return sorted(path for path in root.rglob("*.md") if ".git" not in path.parts)
+    skip = {".git", "private", "workspace", "books", "node_modules", "build", "dist"}
+    return sorted(path for path in root.rglob("*.md")
+                  if not skip.intersection(path.relative_to(root).parts)
+                  and not any(part.startswith(".venv") for part in path.relative_to(root).parts))
 
 
 def validate(root: Path) -> int:
