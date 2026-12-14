@@ -123,6 +123,12 @@ class PolishProvider:
 
     def run(self, model, prompt, timeout):
         self.calls += 1
+        if "<task>polish-semantic-review</task>" in prompt:
+            m = re.search(r"<<<SOURCE_JSON\n(.*?)\nSOURCE_JSON>>>", prompt, re.S)
+            items = json.loads(m.group(1)) if m else []
+            return _Result(json.dumps({
+                "reviews": [{"id": it["id"], "equivalent": True} for it in items]
+            }))
         m = re.search(r"<<<SOURCE_JSON\n(.*?)\nSOURCE_JSON>>>", prompt, re.S)
         items = json.loads(m.group(1)) if m else []
         out = []
@@ -379,7 +385,7 @@ def test_polish_sample_accepts_clean_and_rejects_number_change(tmp_path, db):
     provider = PolishProvider(mode="break")
     report = polish_sample(db, job_id, provider, n=10)
 
-    assert provider.calls == 1
+    assert provider.calls == 2
     assert report["sampled"] == 2
     assert len(report["rejected"]) == 1, report
     assert len(report["polished"]) == 1

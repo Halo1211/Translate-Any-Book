@@ -179,6 +179,47 @@ def _operator_symbols(text: str, ops: list) -> set[str]:
     return found
 
 
+_COMPARISON_SYMBOLS = re.compile(r">=|<=|≥|≤|>(?!=)|<(?![=])")
+
+
+def _operator_pairs(text: str, ops: list) -> Counter:
+    """Return occurrences of normalized threshold-operator / number pairs."""
+    pairs = Counter()
+    symbol_map = {">=": "≥", "≥": "≥", "<=": "≤", "≤": "≤", ">": ">", "<": "<"}
+    number_pattern = _NUM.pattern
+    for match in _COMPARISON_SYMBOLS.finditer(text.lower()):
+        tail = text[match.end():]
+        number = re.match(
+            rf"(?:\s+[^\W\d_]+){{0,2}}\s*({number_pattern})",
+            tail,
+            re.I,
+        )
+        if number:
+            pairs[(symbol_map[match.group(0)], _canonical(number.group(1)))] += 1
+
+    symbolic_alternatives = {">", ">=", "<", "<=", "≥", "≤"}
+    for op in ops:
+        symbol = op.get("symbol")
+        if symbol not in {"≤", "≥", "<", ">"}:
+            continue
+        alternatives = [
+            item.strip() for item in (op.get("pattern") or "").split("|")
+            if item.strip() and item.strip() not in symbolic_alternatives
+        ]
+        if not alternatives:
+            continue
+        pattern = "|".join(alternatives)
+        rx = _rx(
+            rf"(?P<operator>(?:{pattern}))(?:\s+[^\W\d_]+){{0,2}}\s*"
+            rf"(?P<number>{number_pattern})"
+        )
+        if not rx:
+            continue
+        for match in rx.finditer(text.lower()):
+            pairs[(symbol, _canonical(match.group("number")))] += 1
+    return pairs
+
+
 def _untranslated(text: str, src_fw: list, tgt_fw: list) -> bool:
     words = re.findall(r"[a-z]+", text.lower())
     src_set = set(src_fw)
@@ -233,14 +274,53 @@ def _unit_check(src: str, draft: str, dft_n: Counter) -> list[dict]:
     unit_words_expected = bool(_LATIN.search(draft))
     src_doses = _dosages(src)
     dft_doses = _dosages(draft)
-    dft_units_for: dict[str, set] = {}
-    for n, u in dft_doses:
-        dft_units_for.setdefault(n, set()).add(u)
+    src_remaining = Counter(src_doses)
+    dft_remaining = Counter(dft_doses)
+    for dose in src_remaining.keys() & dft_remaining.keys():
+        matched = min(src_remaining[dose], dft_remaining[dose])
+        src_remaining[dose] -= matched
+        dft_remaining[dose] -= matched
     flagged: set = set()
+    src_by_number: dict[str, set] = {}
+    dft_by_number: dict[str, set] = {}
+    for (n, u), count in src_remaining.items():
+        if count:
+            src_by_number.setdefault(n, set()).add(u)
+    for (n, u), count in dft_remaining.items():
+        if count:
+            dft_by_number.setdefault(n, set()).add(u)
+    for n, src_units in src_by_number.items():
+        draft_units = dft_by_number.get(n, set())
+        for u in src_units:
+            for v in draft_units:
+                if v == u:
+                    continue
+                if frozenset((u, v)) in _CONFUSABLE:
+                    key = (n, u, v)
+                    if key not in flagged:
+                        flagged.add(key)
+                        out.append({
+                            "severity": "critical",
+                            "problem": f"unit changed next to the same number: {n} {u} → {n} {v}",
+                            "fix": f"keep the unit {u} with the number {n}",
+                        })
+            if u in _CRITICAL_UNITS and not any(
+                frozenset((u, v)) in _CONFUSABLE for v in draft_units
+            ):
+                if n in dft_n and unit_words_expected:
+                    out.append({
+                        "severity": "high",
+                        "problem": f"dosage unit lost for number {n}: expected {u}",
+                        "fix": f"keep the unit {u} next to the number",
+                    })
+    source_units_by_number: dict[str, set] = {}
     for n, u in src_doses:
-        du = dft_units_for.get(n, set())
-        for v in du:
-            if v != u and frozenset((u, v)) in _CONFUSABLE:
+        source_units_by_number.setdefault(n, set()).add(u)
+    for (n, v), count in dft_remaining.items():
+        if not count:
+            continue
+        for u in source_units_by_number.get(n, set()):
+            if u != v and frozenset((u, v)) in _CONFUSABLE:
                 key = (n, u, v)
                 if key not in flagged:
                     flagged.add(key)
@@ -249,15 +329,6 @@ def _unit_check(src: str, draft: str, dft_n: Counter) -> list[dict]:
                         "problem": f"unit changed next to the same number: {n} {u} → {n} {v}",
                         "fix": f"keep the unit {u} with the number {n}",
                     })
-        if u in _CRITICAL_UNITS and u not in du and not any(
-            frozenset((u, v)) in _CONFUSABLE for v in du
-        ):
-            if n in dft_n and unit_words_expected:
-                out.append({
-                    "severity": "high",
-                    "problem": f"dosage unit lost for number {n}: expected {u}",
-                    "fix": f"keep the unit {u} next to the number",
-                })
     return out
 
 
@@ -431,6 +502,14 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
             if not (soft_rx and soft_rx.search(src)):
                 out.append({"severity": "high", "problem": "negation added",
                             "fix": "remove the added negation"})
+    elif src_neg_rx and not tgt_neg_rx:
+        not_neg_rx = _rx(src_pack.get("not_negation"))
+        if any(_negation_flags(src, src_neg_rx, not_neg_rx)):
+            out.append({
+                "severity": "critical",
+                "problem": "negation requires semantic review: no target-language negation coverage",
+                "fix": "have a qualified reviewer verify that each prohibition is preserved",
+            })
 
     # 5. threshold operators
     src_ops = src_pack.get("operators") or []
@@ -440,11 +519,15 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
         dur_rx = _rx(src_pack.get("duration"))
         if dur_rx:
             src_for_ops = dur_rx.sub(" ", src_for_ops)
-        lost = _operator_symbols(src_for_ops, src_ops) - _operator_symbols(draft, tgt_ops)
+        lost_pairs = _operator_pairs(src_for_ops, src_ops) - _operator_pairs(draft, tgt_ops)
+        lost = {symbol for symbol, _ in lost_pairs}
         if lost:
+            changed_pairs = ", ".join(
+                f"{symbol} {number}" for symbol, number in sorted(lost_pairs)
+            )
             out.append({"severity": "high",
-                        "problem": "threshold operator lost: " + " ".join(sorted(lost)),
-                        "fix": "preserve the ≤/≥/</> comparison"})
+                        "problem": "threshold operator lost or bound to a different number: " + changed_pairs,
+                        "fix": "preserve each comparison operator with its number"})
 
     # 6. untranslated source-language text
     src_fw = src_pack.get("function_words")
