@@ -422,8 +422,123 @@ def cmd_plan(args):
     if pages:
         print(f"Scanned     : {len(pages)} page(s) have no text layer; tab start reads them with the local vision "
               "model after you confirm.")
+    from .book_profile import load_profile
+    status = (load_profile(s.workspace, doc.source_sha256) or {}).get("status")
+    print("Analysis    : " + {"approved": "approved - its terms and style guide are used",
+                              "proposed": "proposed, not approved yet (tab analyze <book> --approve)"}
+          .get(status, "not done yet - recommended: tab analyze <book>"))
     print("\nNo AI was used for this plan, and nothing was sent anywhere.")
-    print("Next: try a small real test first:  tab start <book> --limit 3   then  tab status")
+    if status != "approved":
+        print("Next: let the lead AI study the book first:  tab analyze <book>")
+    else:
+        print("Next: try a small real test first:  tab start <book> --limit 3   then  tab status")
+    return EXIT_OK
+
+
+def _show_profile(p: dict) -> None:
+    print(f"Field       : {p.get('field') or '-'}")
+    for rule in p.get("style") or []:
+        print(f"  style     : {rule}")
+    gl = p.get("glossary") or {}
+    print(f"Terms       : {len(gl)}")
+    for k, v in list(gl.items())[:25]:
+        print(f"  {k} -> {v}")
+    if len(gl) > 25:
+        print(f"  ... and {len(gl) - 25} more (see the file)")
+    keep = p.get("keep_terms") or []
+    if keep:
+        print("Keep as is  : " + ", ".join(keep[:30]) + (" ..." if len(keep) > 30 else ""))
+
+
+def cmd_analyze(args):
+    """The lead AI studies a sample of the book and proposes a brief for this book (shown first, used only after
+    approval)."""
+    from . import book_profile as bp
+    from .prompts import lang_label
+    from .providers import is_local_kind, make, parse_json
+    s = _settings(args)
+    doc, _chunks, _est = _prepare(args, s)
+    if args.approve:
+        try:
+            p = bp.approve_profile(s.workspace, doc.source_sha256)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return EXIT_CONFIG
+        _show_profile(p)
+        print("Approved: tab start uses these terms and this style guide for this book.")
+        return EXIT_OK
+    existing = bp.load_profile(s.workspace, doc.source_sha256)
+    if existing and not args.again:
+        _show_profile(existing)
+        print(f"Status      : {existing.get('status')}  (file: {bp.book_dir(s.workspace, doc.source_sha256) / 'profile.yaml'})")
+        print("Approve with: tab analyze <book> --approve     Analyse again with: tab analyze <book> --again")
+        return EXIT_OK
+    role = "judge" if s.data["roles"]["judge"].get("route") else "translator"
+    route = s.data["roles"][role].get("route")
+    if not route:
+        print("No AI is chosen yet. Run tab setup first.", file=sys.stderr)
+        return EXIT_CONFIG
+    pid, model = config.split_route(route)
+    pcfg = s.data["providers"].get(pid) or {}
+    if not is_local_kind(pcfg) and s.data["privacy"].get("cloud_document_transfer") is not True:
+        print(f"The analysis would send a sample of the book to {pid}, an online AI, but sending book text online is "
+              "not allowed (privacy.cloud_document_transfer). Allow it with tab setup, or choose a local AI.",
+              file=sys.stderr)
+        return EXIT_CONFIG
+    t = s.data["translation"]
+    prompt = bp.analysis_prompt(bp.sample_text(doc), lang_label(t["target_language"]),
+                                lang_label(t.get("source_language") or "auto"))
+    print(f"The lead AI ({route}) is reading a sample of the book (one request)...")
+    try:
+        res = make(pid, pcfg).run(model, prompt, int(s.data["orchestration"]["timeout_seconds"]))
+        answer = parse_json(res.text)
+    except Exception as e:  # noqa: BLE001 - shown in plain words, nothing is saved
+        print(f"The analysis did not work: {str(e)[:300]}", file=sys.stderr)
+        return EXIT_ERR
+    if not isinstance(answer, dict):
+        print("The AI did not answer in the expected form; nothing was saved. Try again.", file=sys.stderr)
+        return EXIT_ERR
+    p = bp.profile_from_answer(answer, title=doc.title, target=t["target_language"], route=route)
+    path = bp.save_profile(s.workspace, doc.source_sha256, p)
+    _show_profile(p)
+    print(f"\nSaved for your review: {path}")
+    print("Change anything you like in that file (for example a term translation), then approve it:")
+    print("  tab analyze <book> --approve")
+    return EXIT_OK
+
+
+def cmd_lessons(args):
+    """Terms TAB learned while translating (per book), and confirmed terms used for every book."""
+    from . import book_profile as bp
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    job = db.job(jid)
+    sha, lang = job["source_sha256"], job["target_language"]
+    if args.confirm:
+        try:
+            tgt = bp.confirm_lesson(s.workspace, sha, lang, args.confirm)
+        except KeyError:
+            print(f"No lesson for '{args.confirm}'. See: tab lessons", file=sys.stderr)
+            return EXIT_CONFIG
+        print(f"Confirmed: {args.confirm} -> {tgt}. Used and checked in every book translated into '{lang}'.")
+        return EXIT_OK
+    if args.forget:
+        ok = bp.forget_lesson(s.workspace, sha, lang, args.forget)
+        print(f"Forgotten: {args.forget}" if ok else f"No lesson for '{args.forget}'.")
+        return EXIT_OK if ok else EXIT_CONFIG
+    lessons = bp.load_lessons(s.workspace, sha)
+    glob = bp.load_global(s.workspace, lang)
+    if args.json:
+        return out(args, {"book": lessons, "confirmed_for_all_books": glob}) or EXIT_OK
+    print(f"Lessons from {job['title']} ({len(lessons)}):")
+    for src, v in sorted(lessons.items(), key=lambda kv: -int((kv[1] or {}).get("count") or 0)):
+        mark = "confirmed" if v.get("confirmed") else "learned"
+        print(f"  {src} -> {v.get('target')}   ({mark}, seen {v.get('count', 1)}x)")
+    if not lessons:
+        print("  none yet - lessons appear when a checker corrects a term and the repair passes")
+    print(f"Confirmed for every book into '{lang}': {len(glob)}")
+    print("Confirm a lesson for all books: tab lessons --confirm \"<term>\"   Remove one: tab lessons --forget \"<term>\"")
     return EXIT_OK
 
 
@@ -874,6 +989,16 @@ def build_parser():
     sp.add_argument("job", nargs="?", help="default: the most recent job")
     sp.add_argument("chunk", nargs="?")
     sp.set_defaults(fn=cmd_retry)
+    sp = sub.add_parser("analyze", help="let the lead AI study the book first (shown to you; used after --approve)")
+    sp.add_argument("book")
+    sp.add_argument("--approve", action="store_true", help="use the (possibly edited) analysis for this book")
+    sp.add_argument("--again", action="store_true", help="analyse again, replacing the proposal")
+    sp.set_defaults(fn=cmd_analyze)
+    sp = sub.add_parser("lessons", help="terms TAB learned while translating; confirm them for all books")
+    sp.add_argument("job", nargs="?", help="default: the most recent job")
+    sp.add_argument("--confirm", metavar="TERM", help="use this learned term in every book of this language")
+    sp.add_argument("--forget", metavar="TERM", help="remove a learned term")
+    sp.set_defaults(fn=cmd_lessons)
     sp = sub.add_parser("open", help="open the folder with your translated book (or: tab open books)")
     sp.add_argument("what", nargs="?", choices=["result", "books"], default="result")
     sp.add_argument("--job")

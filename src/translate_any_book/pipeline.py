@@ -22,6 +22,7 @@ import yaml
 
 from . import checks, prompts
 from .config import Settings
+from .book_profile import term_from_issue
 from .ledger import DONE_STATES, Ledger
 from .providers import ProviderError, is_local_kind, make, parse_json
 from .safeio import atomic_write_json, atomic_write_text, contained, safe_slug, sha256_text
@@ -245,10 +246,29 @@ class Engine:
             out.append(it)
         return out
 
+    def _guide(self, job_id) -> dict:
+        """Glossary, keep-terms and style notes for this book: user settings + approved book analysis + lessons."""
+        from .book_profile import guidance
+        t = self.cfg["translation"]
+        job = self.db.job(job_id) or {}
+        return guidance(self.s.workspace, job.get("source_sha256") or "", t["target_language"], self.glossary,
+                        t.get("keep_terms_in_source_language"))
+
+    def _learn(self, job_id, chunk, learned, translation) -> None:
+        """A repaired wrong term whose correction is now in the passed translation becomes a lesson."""
+        from .book_profile import record_lesson, term_used
+        job = self.db.job(job_id) or {}
+        for block_id, (src_term, tgt_term) in learned:
+            if term_used(translation.get(block_id, ""), tgt_term):
+                if record_lesson(self.s.workspace, job.get("source_sha256") or "", src_term, tgt_term,
+                                 chunk=chunk["id"]):
+                    self.db.event(job_id, "lesson_learned", chunk=chunk["id"], source=src_term, target=tgt_term)
+
     def _translate(self, job_id, chunk):
         t = self.cfg["translation"]
+        g = self._guide(job_id)
         p = prompts.translate(self._items(chunk), t["target_language"], t["mode"],
-                              t.get("keep_terms_in_source_language"), self.glossary, t.get("source_language", "auto"))
+                              g["keep_terms"], g["prompt"], t.get("source_language", "auto"), notes=g["notes"])
         obj = self.call(job_id, chunk["id"], "translator", p, chunk["revision"], validate_translations)
         return {str(x.get("id")): str(x.get("text", "")) for x in obj.get("translations", []) if isinstance(x, dict)}
 
@@ -263,12 +283,14 @@ class Engine:
         repairs = chunk["repairs"]
         medical = t["profile"] == "medical"
         human_waiting = 0            # findings this run already decided as "needs a human": never pass over them
+        guide = self._guide(job_id)
+        learned: list[tuple[str, tuple[str, str]]] = []      # (block id, (source term, corrected term))
         while True:
             # 1. deterministic gate
             src_lang = self.src_lang_cfg or checks.detect_language([b["text"] for b in chunk["blocks"]])
             det = checks.check_chunk(chunk["blocks"], translation, src_lang=src_lang, tgt_lang=self.tgt_lang,
-                                     terms=tuple(t.get("keep_terms_in_source_language") or ()),
-                                     glossary=self.glossary or None)
+                                     terms=tuple(guide["keep_terms"]),
+                                     glossary=guide["enforced"] or None)
             open_issues = []
             flagged = set(det)
             for bid, fs in det.items():
@@ -334,7 +356,8 @@ class Engine:
                     fid = self.db.add_finding(job_id, chunk["id"], str(iss["id"]), rev, "review", r, sev,
                                               str(iss.get("problem", ""))[:2000], str(iss.get("fix", ""))[:4000])
                     open_issues.append({"fid": fid, "block_id": str(iss["id"]), "severity": sev,
-                                        "problem": iss.get("problem", ""), "fix": iss.get("fix", ""), "reviewer": r})
+                                        "problem": iss.get("problem", ""), "fix": iss.get("fix", ""), "reviewer": r,
+                                        "term": term_from_issue(iss)})
             if not open_issues:
                 if human_waiting:
                     # another finding in this chunk already waits for a human: a clean re-review of the repaired
@@ -344,6 +367,7 @@ class Engine:
                                          note=note)
                     return "blocked"
                 self.db.update_chunk(job_id, chunk["id"], state="passed", revision=rev, repairs=repairs)
+                self._learn(job_id, chunk, learned, translation)
                 self.db.save_translation_memory(hashlib.sha256(self._chunk_source(chunk).encode()).hexdigest(),
                                                 t["target_language"], translation)
                 return "passed"
@@ -386,6 +410,7 @@ class Engine:
                                          note=note)
                     return "blocked"
                 self.db.update_chunk(job_id, chunk["id"], state="passed", revision=rev, repairs=repairs)
+                self._learn(job_id, chunk, learned, translation)
                 self.db.save_translation_memory(hashlib.sha256(self._chunk_source(chunk).encode()).hexdigest(),
                                                 t["target_language"], translation)
                 return "passed"
@@ -400,7 +425,8 @@ class Engine:
             self.db.update_chunk(job_id, chunk["id"], state="repairing")
             ids = {i["block_id"] for i in to_repair}
             p = prompts.repair(self._items(chunk, translation, ids), t["target_language"], t["mode"], to_repair,
-                               t.get("keep_terms_in_source_language"), self.glossary)
+                               guide["keep_terms"], guide["prompt"], notes=guide["notes"])
+            learned += [(i["block_id"], i["term"]) for i in to_repair if i.get("term")]
             obj = self.call(job_id, chunk["id"], "translator", p, rev + 1, validate_translations)
             for x in obj.get("translations") or []:
                 if isinstance(x, dict) and str(x.get("id")) in ids:

@@ -590,15 +590,23 @@ class FakeProvider:
             bad = [i for i in self.cfg.get("fail_ids", []) if any(it["id"] == i for it in items)]
             if model == "strict-reviewer":
                 bad += [i for i in self.cfg.get("disagree_ids", []) if any(it["id"] == i for it in items)]
+            if self.cfg.get("fail_once"):                 # a finding that the first repair resolves
+                seen = self.cfg.setdefault("_failed", set())
+                bad = [i for i in bad if i not in seen]
+                seen.update(bad)
+            term = self.cfg.get("term_issue")
             out = {"reviewed_ids": [it["id"] for it in items],
-                   "issues": [{"id": i, "severity": "high", "problem": "fake finding", "fix": "retranslate"}
-                              for i in bad]}
+                   "issues": [{"id": i, "severity": "high", "problem": "fake finding", "fix": "retranslate",
+                               **({"term": term} if term else {})} for i in bad]}
         elif task == "judge":
             issues = [it for it in items]
             out = {"decisions": [{"id": it["id"], "verdict": "repair" if self.cfg.get("judge_repair", True)
                                   else "dismiss", "rationale": "fake judge"} for it in issues]}
         elif task == "language_audit":
             out = {"issues": []}
+        elif task == "analyze_book":
+            out = {"field": "Fake field guide for testing", "style": ["Use short sentences", "Address the reader politely"],
+                   "glossary": [{"source": "water", "target": "air"}], "keep_terms": ["WHO"]}
         else:
             out = {}
         return Result(json.dumps(out, ensure_ascii=False), {"input_tokens": len(prompt) // 4,

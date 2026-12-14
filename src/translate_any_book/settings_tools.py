@@ -49,7 +49,11 @@ def _backup(path):
     folder = path.parent / ".tab-backups"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    dest = folder / f"settings-{stamp}.yaml"
+    n = 0
+    dest = folder / f"settings-{stamp}-{n:03d}.yaml"
+    while dest.exists():            # the Windows clock can repeat a stamp: never overwrite an older backup
+        n += 1
+        dest = folder / f"settings-{stamp}-{n:03d}.yaml"
     shutil.copy2(path, dest)
     backups = sorted(folder.glob("settings-*.yaml"))
     for old in backups[:-20]:
