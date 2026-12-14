@@ -126,6 +126,21 @@ def test_auto_translates_exports_and_checks_the_same_job(tmp_path, capsys):
     assert (Path(result["export"]["path"]) / "manifest.json").is_file()
 
 
+def test_auto_shows_how_to_open_the_result_after_export(tmp_path, capsys):
+    write_cli_settings(tmp_path)
+    book = tmp_path / "sample.txt"
+    book.write_text("This synthetic document contains a complete sentence for checking translation coverage.",
+                    encoding="utf-8")
+
+    assert run_tab(tmp_path, "auto", str(book), "--yes") == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert output.count("Exported to ") == 1
+    assert "Export with:" not in output
+    job_id = output.split("tab open --job ")[1].strip()
+    assert run_tab(tmp_path, "open", "--job", job_id, "--print-only") == cli.EXIT_OK
+    assert "Opening " in capsys.readouterr().out
+
+
 def test_auto_requires_confirmation_before_starting_an_unattended_run(tmp_path, monkeypatch, capsys):
     write_cli_settings(tmp_path)
     book = tmp_path / "sample.txt"

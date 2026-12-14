@@ -615,6 +615,18 @@ def _run_interactive(args, quick: bool) -> int:
     for pid in chosen:
         if easy and pid == "claude_code":
             model = "sonnet"
+        elif easy and pid == "ollama" and is_local_kind(entries[pid]):
+            installed = _listed_models(pid, entries[pid])
+            installed = [name for name in installed
+                         if name.rsplit(":", 1)[-1].casefold() != "cloud"
+                         and not name.rsplit(":", 1)[-1].casefold().endswith("-cloud")]
+            if len(installed) > 1:
+                number = p.choose(installed, "Which installed Ollama model should translate your book?", default=1)
+                model = installed[number - 1]
+            else:
+                model = next(iter(installed), None)
+            if model is None:
+                print("Ollama has no local model listed. See docs/AI_TOOLS.md for how to download one.")
         else:
             model = _quick_model(pid, entries[pid]) if recommended else _ask_model(p, pid, entries[pid])
         if model is None:
@@ -817,7 +829,7 @@ def _save_and_report(args, s, save_path: Path, show_rows: bool) -> int:
               + (f" ({ocr['model']})" if ocr["enabled"] and ocr.get("model") else ""))
         print(f"  DocLayout-YOLO for PDF crops: {'enabled' if detector['enabled'] else 'off'}")
         print("  Model files must be installed. Run tab doctor to check.")
-    else:
+    elif not _arg(args, "easy"):
         _print_ocr_offer()
     if _arg(args, "easy"):
         print()

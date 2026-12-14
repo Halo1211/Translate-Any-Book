@@ -2,6 +2,12 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.3]
+
+- Pick an installed Ollama model by number in the short setup.
+- Follow a short scanned-PDF guide link after setup. The full setup still shows local OCR installation commands.
+- Open the result folder directly from the instructions shown after a successful automatic run.
+
 ## [0.1.2]
 
 - The installer now offers a short setup that asks for a language and one AI tool. It shows the suggested model before saving and asks for consent if the selected tool runs online.

@@ -13,7 +13,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg">
-  <img alt="Release 0.1.2" src="https://img.shields.io/badge/release-0.1.2-blue.svg">
+  <img alt="Release 0.1.3" src="https://img.shields.io/badge/release-0.1.3-blue.svg">
 </p>
 
 <p align="center">
@@ -136,7 +136,7 @@ decides disagreements. See [MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 
 ## Status
 
-Version **0.1.2** adds a shorter first-run setup. Choose a language and one AI tool, then start with `tab auto`. Review important translations with
+Version **0.1.3** lets you pick an installed Ollama model by number in the short setup. Choose a language and one AI tool, then start with `tab auto`. Review important translations with
 the appropriate subject expert.
 
 ## License

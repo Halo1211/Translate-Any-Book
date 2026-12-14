@@ -819,7 +819,7 @@ def cmd_start(args):
         print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
     res = eng.run(job_id, limit=args.limit)
     result_obj = {"job": job_id, **res}
-    human_status = _status_text(db, job_id)
+    human_status = _status_text(db, job_id, show_export_hint=not args.export)
     st = db.job(job_id)["state"]
     export_status = None
     if args.export and st == "translated":
@@ -863,7 +863,7 @@ def cmd_start(args):
             if not quiet:
                 print(f"Book audit {'passed' if book_audit['gate']['passed'] else 'failed'}: "
                       f"{book_audit['report_path']}", file=sys.stderr)
-        if not quiet and not (auto and args.json):
+        if not quiet and not auto:
             print(f"Exported ({export_status}) to {r['path']}")
         preserved = (r.get("manifest") or {}).get("preserved_user_content") or {}
         if preserved.get("conflicts") and not quiet and not (auto and args.json):
@@ -876,6 +876,7 @@ def cmd_start(args):
             if coverage_exit != EXIT_OK:
                 out(args, result_obj, human_status)
                 return coverage_exit
+            human_status += f"\nOpen the result folder with: tab open --job {job_id}"
     out(args, result_obj, human_status)
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
@@ -899,7 +900,7 @@ def _bar(done, total, width=30):
     return "[" + "#" * k + "." * (width - k) + "]"
 
 
-def _status_text(db, job_id) -> str:
+def _status_text(db, job_id, *, show_export_hint=True) -> str:
     j = db.job(job_id)
     c = db.counts(job_id)
     total = sum(c.values())
@@ -915,7 +916,7 @@ def _status_text(db, job_id) -> str:
             "paused": f"Paused. Continue with: tab resume {job_id}",
             "translated": f"All chunks verified. Export with: tab export {job_id}",
             "partial": f"Continue with: tab resume {job_id}"}.get(j["state"])
-    if hint:
+    if hint and (j["state"] != "translated" or show_export_hint):
         lines.append(hint)
     return "\n".join(lines)
 

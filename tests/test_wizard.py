@@ -608,6 +608,19 @@ def test_easy_setup_defaults_to_local_and_shows_how_to_start(tab, tmp_path, monk
     assert data["roles"]["reviewer_1"]["route"] == "ollama:llama3.1:8b"
     output = capsys.readouterr().out
     assert "tab open books" in output and 'tab auto "My Book.pdf"' in output
+    assert "For scanned PDFs" in output and "pip install" not in output
+
+
+def test_easy_setup_can_choose_a_local_ollama_model(tab, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    fake_hardware_and_tools(monkeypatch, tab, found=("ollama",),
+                            models={"ollama": ["example:cloud", "llama3.1:8b", "gemma3:4b"]})
+    monkeypatch.setattr(tab.wizard, "_stdin_is_tty", lambda: True)
+    feed(monkeypatch, ["", "", "2", ""])
+
+    assert tab.wizard.run_wizard(ns(easy=True)) == 0
+    assert saved(tmp_path)["roles"]["translator"]["route"] == "ollama:gemma3:4b"
+    assert "example:cloud" not in capsys.readouterr().out
 
 
 def test_easy_setup_does_not_save_online_routes_without_consent(tab, tmp_path, monkeypatch):
