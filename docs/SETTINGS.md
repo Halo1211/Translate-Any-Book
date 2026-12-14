@@ -130,6 +130,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
 | `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
 | `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
+| `extraction.incremental_upgrade` | Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval. | `true` | `false` |
 
 ## Results (export)
 
@@ -147,6 +148,8 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.typography` | Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
+| `export.caption_alignment` | Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image. | `true` | `false` |
+| `export.preserve_user_edits` | Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates. | `true` | `false` |
 
 ## Start-up logo
 

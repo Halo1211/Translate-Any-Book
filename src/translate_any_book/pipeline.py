@@ -7,7 +7,6 @@ import json
 import hashlib
 from collections import Counter
 import os
-from glob import escape as glob_escape
 import shutil
 import re
 import random
@@ -25,7 +24,7 @@ from .config import Settings
 from .book_profile import term_from_issue
 from .ledger import DONE_STATES, Ledger
 from .providers import ProviderError, is_local_kind, make, parse_json
-from .safeio import atomic_write_json, atomic_write_text, contained, safe_slug, sha256_text
+from .safeio import atomic_write_json, atomic_write_text, contained, safe_slug, sha256_file, sha256_text
 
 SEVERE = ("critical", "high")
 
@@ -125,6 +124,137 @@ def plan_chunks(doc, max_chars: int) -> list[dict]:
         chap = bd["chapter"]
     flush()
     return chunks
+
+
+def upgrade_job(ledger: Ledger, job_id: str, document, chunks: list[dict], settings: Settings,
+                *, allow_retranslate: bool = False) -> dict:
+    """Create an incrementally upgraded job without throwing away the prior source or translations.
+
+    Exact source blocks retain their previous translations, even when stable IDs moved. Old blocks that no longer
+    match are copied into the upgraded document as clearly reported retained blocks; they are never silently dropped.
+    """
+    if not settings.data.get("extraction", {}).get("incremental_upgrade", True):
+        raise RuntimeError("incremental upgrade is disabled by extraction.incremental_upgrade")
+    old_job = ledger.job(job_id)
+    if not old_job:
+        raise RuntimeError(f"job '{job_id}' was not found")
+    old_chunks = ledger.chunks(job_id)
+    old_doc_blocks = []
+    old_extractor_version = None
+    saved_doc_path = settings.workspace / "jobs" / job_id / "document.json"
+    if saved_doc_path.is_file():
+        from .prepare import load_document
+        saved = load_document(saved_doc_path)
+        if saved:
+            old_doc_blocks = [asdict(b) if not isinstance(b, dict) else dict(b) for b in saved.blocks]
+            old_extractor_version = getattr(saved, "extractor_version", None)
+    if not old_doc_blocks:
+        old_doc_blocks = [dict(b) for c in old_chunks for b in c["blocks"]]
+
+    def key(block):
+        return (str(block.get("kind") or "paragraph"),
+                re.sub(r"\s+", " ", str(block.get("text") or "")).strip())
+
+    new_blocks = [asdict(b) if not isinstance(b, dict) else dict(b) for b in document.blocks]
+    available: dict[tuple[str, str], list[int]] = {}
+    for i, block in enumerate(new_blocks):
+        available.setdefault(key(block), []).append(i)
+    used_new: set[int] = set()
+    old_to_new: dict[str, str] = {}
+    matched_old: set[str] = set()
+    retained: list[dict] = []
+    for old in old_doc_blocks:
+        oid = str(old.get("id") or "")
+        candidates = available.get(key(old), [])
+        same_id = next((i for i in candidates if i not in used_new and new_blocks[i].get("id") == oid), None)
+        idx = same_id if same_id is not None else next(
+            (i for i in candidates if i not in used_new and new_blocks[i].get("chapter") == old.get("chapter")), None)
+        if idx is None:
+            idx = next((i for i in candidates if i not in used_new), None)
+        if idx is not None:
+            used_new.add(idx)
+            old_to_new[oid] = str(new_blocks[idx]["id"])
+            matched_old.add(oid)
+            continue
+        retained_id = f"retained-{oid or len(retained) + 1}"
+        while any(str(b.get("id")) == retained_id for b in new_blocks):
+            retained_id += "-old"
+        retained_block = {
+            "id": retained_id,
+            "chapter": max(1, int(old.get("chapter") or 1)),
+            "kind": "paragraph",
+            "text": str(old.get("text") or ""),
+            "page": old.get("page"),
+            "level": 0,
+            "bbox": old.get("bbox"),
+        }
+        new_blocks.append(retained_block)
+        retained.append({"old_id": oid, "retained_id": retained_id, "page": old.get("page"),
+                         "text": retained_block["text"]})
+        old_to_new[oid] = retained_id
+
+    if retained:
+        from .extraction import Block
+        document.blocks = [Block(**b) for b in new_blocks]
+        document.warnings.extend(
+            f"Upgrade retained unmatched prior source block {r['old_id']} as {r['retained_id']} "
+            f"(page {r['page'] or 'unknown'}); compare it with the updated source."
+            for r in retained
+        )
+        while len(document.chapters) < max(b["chapter"] for b in new_blocks):
+            document.chapters.append("Retained prior material")
+
+    translations: dict[str, str] = {}
+    for old_chunk in old_chunks:
+        for old_block in old_chunk["blocks"]:
+            old_id = str(old_block.get("id") or "")
+            new_id = old_to_new.get(old_id)
+            text = (old_chunk.get("translation") or {}).get(old_id)
+            if new_id and text is not None:
+                translations[new_id] = str(text)
+
+    old_ids = {str(b.get("id")) for b in old_doc_blocks}
+    changed_old = len(old_ids - matched_old)
+    limit = max(5, int(len(old_doc_blocks) * 0.2))
+    if changed_old > limit and not allow_retranslate:
+        return {
+            "paused": True, "old_job": job_id, "changed_old_blocks": changed_old,
+            "stable_blocks": len(matched_old), "added_blocks": max(0, len(new_blocks) - len(old_doc_blocks) - len(retained)),
+            "retained_blocks": len(retained), "approval_required": True, "threshold": limit,
+        }
+
+    new_chunks = plan_chunks(document, settings.profile()["chunk_chars"])
+    if (document.source_sha256 == old_job["source_sha256"]
+            and getattr(document, "extractor_version", None) == old_extractor_version
+            and Ledger.plan_sha(new_chunks) == Ledger.plan_sha(old_chunks)):
+        return {
+            "paused": False, "no_change": True, "old_job": job_id, "job": job_id,
+            "source_changed": False, "extractor_version": old_extractor_version,
+            "stable_blocks": len(matched_old), "changed_old_blocks": 0, "added_blocks": 0,
+            "retained_blocks": [], "inherited_translations": 0, "queued_blocks": 0,
+        }
+    new_job_id = ledger.create_job(document, new_chunks, old_job["target_language"], settings.data,
+                                  force_new=True)
+    queued_blocks = 0
+    for chunk in ledger.chunks(new_job_id):
+        inherited = {b["id"]: translations[b["id"]] for b in chunk["blocks"] if b["id"] in translations}
+        merged = dict(chunk.get("translation") or {})
+        merged.update(inherited)
+        queued_blocks += len({b["id"] for b in chunk["blocks"]} - set(merged))
+        if merged:
+            ledger.update_chunk(new_job_id, chunk["id"], translation=merged, state="translated",
+                                note="inherited only from exact matching prior source blocks")
+    report = {
+        "paused": False, "old_job": job_id, "job": new_job_id,
+        "source_changed": document.source_sha256 != old_job["source_sha256"],
+        "extractor_version": getattr(document, "extractor_version", None),
+        "stable_blocks": len(matched_old), "changed_old_blocks": changed_old,
+        "added_blocks": max(0, len(new_blocks) - len(old_doc_blocks) - len(retained)),
+        "retained_blocks": retained, "inherited_translations": len(translations),
+        "queued_blocks": queued_blocks,
+    }
+    ledger.event(new_job_id, "incremental_upgrade", **report)
+    return report
 
 
 def estimate(chunks: list[dict], profile: dict) -> dict:
@@ -264,10 +394,13 @@ class Engine:
                                  chunk=chunk["id"], target_language=job.get("target_language") or self.tgt_lang):
                     self.db.event(job_id, "lesson_learned", chunk=chunk["id"], source=src_term, target=tgt_term)
 
-    def _translate(self, job_id, chunk):
+    def _translate(self, job_id, chunk, block_ids=None):
         t = self.cfg["translation"]
         g = self._guide(job_id)
-        p = prompts.translate(self._items(chunk), t["target_language"], t["mode"],
+        selected = chunk if block_ids is None else {
+            **chunk, "blocks": [b for b in chunk["blocks"] if b["id"] in set(block_ids)]
+        }
+        p = prompts.translate(self._items(selected), t["target_language"], t["mode"],
                               g["keep_terms"], g["prompt"], t.get("source_language", "auto"), notes=g["notes"])
         obj = self.call(job_id, chunk["id"], "translator", p, chunk["revision"], validate_translations)
         return {str(x.get("id")): str(x.get("text", "")) for x in obj.get("translations", []) if isinstance(x, dict)}
@@ -275,9 +408,10 @@ class Engine:
     def process_chunk(self, job_id: str, chunk: dict):
         t = self.cfg["translation"]
         max_rep = int(self.cfg["orchestration"]["max_repair_iterations"])
-        translation = chunk["translation"]
-        if not translation:
-            translation = self._translate(job_id, chunk)
+        translation = dict(chunk["translation"] or {})
+        missing_ids = {b["id"] for b in chunk["blocks"]} - set(translation)
+        if missing_ids:
+            translation.update(self._translate(job_id, chunk, missing_ids))
             self.db.update_chunk(job_id, chunk["id"], translation=translation, state="translated")
         rev = chunk["revision"]
         repairs = chunk["repairs"]
@@ -618,8 +752,8 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
                                      "image_path": None})
             for a in by_anchor.get(b["id"], []):
                 cap_id = a.get("caption_block_id") or ""
-                cap_src = sources.get(cap_id, "")
-                cap, notes = split_caption(translated(cap_id))
+                cap_src = sources.get(cap_id, str(a.get("caption") or ""))
+                cap, notes = split_caption(translated(cap_id) or str(a.get("caption") or ""))
                 src_head, src_notes = split_caption(cap_src)
                 ch["blocks"].append({"id": a["id"], "kind": "image", "text": cap, "source": src_head, "level": 0,
                                      "page": a.get("page"), "verified": verified,
@@ -640,8 +774,8 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
         chapter_no = int(asset.get("chapter", 0) or 0)
         ch = chapters.setdefault(chapter_no, {"number": chapter_no, "title": "", "blocks": []})
         cap_id = asset.get("caption_block_id") or ""
-        cap_src = sources.get(cap_id, "")
-        cap, notes = split_caption(translated(cap_id))
+        cap_src = sources.get(cap_id, str(asset.get("caption") or ""))
+        cap, notes = split_caption(translated(cap_id) or str(asset.get("caption") or ""))
         ch["blocks"].append({"id": asset["id"], "kind": "image", "text": cap, "source": cap_src,
                              "level": 0, "page": asset.get("page"), "verified": True,
                              "image_path": str((asset_dir or Path(".")) / asset["file"])})
@@ -662,6 +796,175 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
             "generator": "Translate Any Book", "chapters": [chapters[k] for k in sorted(chapters)]}
 
 
+def _align_final_assets(ledger: Ledger, job_id: str, assets: list[dict], blocks: list[dict],
+                        enabled: bool) -> dict:
+    """Apply reviewed per-job corrections after crop replacement and validate final note anchors."""
+    by_id = {str(b.get("id")): b for b in blocks}
+    sidecar = ledger.path.parent.parent / "jobs" / job_id / "caption-corrections.yaml"
+    corrections = {}
+    report = {"enabled": bool(enabled), "sidecar": str(sidecar), "applied": [], "unresolved": [],
+              "final_assets": []}
+    if enabled and sidecar.is_file():
+        try:
+            data = yaml.safe_load(sidecar.read_text(encoding="utf-8")) or {}
+            corrections = data.get("assets", {}) if isinstance(data, dict) else {}
+            if not isinstance(corrections, dict):
+                raise ValueError("'assets' must be a mapping")
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            report["unresolved"].append({"sidecar": str(sidecar), "detail": f"could not read corrections: {exc}"})
+            corrections = {}
+    elif enabled:
+        report["sidecar"] = None
+
+    active_ids = {str(a.get("id")) for a in assets}
+    for asset_id in corrections:
+        if str(asset_id) not in active_ids:
+            report["unresolved"].append({"asset_id": str(asset_id), "detail": "correction references no final asset"})
+
+    for asset in assets:
+        asset_id = str(asset.get("id") or "")
+        correction = corrections.get(asset_id) if enabled else None
+        if correction is not None and not isinstance(correction, dict):
+            report["unresolved"].append({"asset_id": asset_id, "detail": "correction must be a mapping"})
+            correction = None
+        if correction:
+            valid = True
+            unknown_fields = set(correction) - {"caption_block_id", "anchor_block_id"}
+            if unknown_fields:
+                report["unresolved"].append({"asset_id": asset_id,
+                                             "detail": f"unsupported correction field(s): "
+                                             f"{', '.join(sorted(unknown_fields))}"})
+                valid = False
+            for field in ("caption_block_id", "anchor_block_id"):
+                value = correction.get(field)
+                if value is not None and str(value) not in by_id:
+                    report["unresolved"].append({"asset_id": asset_id,
+                                                 "detail": f"{field} references unknown source block {value}"})
+                    valid = False
+            if valid:
+                for field in ("caption_block_id", "anchor_block_id"):
+                    if field in correction:
+                        asset[field] = correction[field]
+                if asset.get("caption_block_id"):
+                    asset["caption"] = by_id[str(asset["caption_block_id"])].get("text") or asset.get("caption")
+                report["applied"].append(asset_id)
+
+        cap_id = str(asset.get("caption_block_id") or "")
+        anchor_id = str(asset.get("anchor_block_id") or "")
+        if cap_id and cap_id not in by_id:
+            report["unresolved"].append({"asset_id": asset_id,
+                                         "detail": f"caption block {cap_id} is absent from the job"})
+        if anchor_id and anchor_id not in by_id:
+            report["unresolved"].append({"asset_id": asset_id,
+                                         "detail": f"anchor block {anchor_id} is absent from the job"})
+        report["final_assets"].append({
+            "id": asset_id, "file": asset.get("file"), "page": asset.get("page"), "bbox": asset.get("bbox"),
+            "anchor_block_id": asset.get("anchor_block_id"), "caption_block_id": asset.get("caption_block_id"),
+        })
+    return report
+
+
+def _retain_unproven_assets(assets: list[dict], crop_report: dict, asset_dir: Path) -> tuple[list[dict], dict]:
+    """Only omit a duplicate crop when its equivalent is still in the final placed set."""
+    findings = crop_report.get("findings") or []
+    same_as = {str(f.get("asset_id")): str(f.get("same_as"))
+               for f in findings if f.get("kind") == "duplicate" and f.get("same_as")}
+    by_id = {str(a.get("id")): a for a in assets}
+    omitted, retained = [], []
+    for asset in assets:
+        if not (asset.get("excluded") or asset.get("drop")):
+            retained.append(asset)
+            continue
+        aid = str(asset.get("id") or "")
+        peer_id = same_as.get(aid)
+        peer = by_id.get(peer_id) if peer_id else None
+        proven = bool(asset.get("excluded_reason") == "duplicate" and peer and peer is not asset
+                      and not peer.get("excluded") and not peer.get("drop")
+                      and peer.get("file") and (asset_dir / str(peer.get("file"))).is_file())
+        if proven:
+            omitted.append({"asset_id": aid, "equivalent_asset_id": peer_id,
+                            "detail": "duplicate omitted; equivalent final asset is retained"})
+            continue
+        asset["retained_despite_crop_finding"] = True
+        asset["retained_crop_finding"] = asset.get("excluded_reason") or asset.get("drop")
+        asset.pop("excluded", None)
+        asset.pop("drop", None)
+        retained.append(asset)
+    return retained, {"omitted_proven_duplicates": omitted,
+                      "retained_flagged_assets": [
+                          {"asset_id": str(a.get("id")), "reason": a.get("retained_crop_finding")}
+                          for a in retained if a.get("retained_despite_crop_finding")
+                      ]}
+
+
+def _candidate_path(target: Path, generated: bytes) -> Path:
+    suffix = target.suffix
+    stem = target.name[:-len(suffix)] if suffix else target.name
+    candidate = target.with_name(f"{stem}.new{suffix}")
+    if not candidate.exists() or candidate.read_bytes() == generated:
+        return candidate
+    digest = hashlib.sha256(generated).hexdigest()[:10]
+    candidate = target.with_name(f"{stem}.new-{digest}{suffix}")
+    n = 2
+    while candidate.exists() and candidate.read_bytes() != generated:
+        candidate = target.with_name(f"{stem}.new-{digest}-{n}{suffix}")
+        n += 1
+    return candidate
+
+
+def _preserve_existing_export(final: Path, staging: Path, manifest: dict, enabled: bool) -> None:
+    """Keep edited/untracked output files and leave a generated candidate beside any conflict."""
+    report = {"conflicts": [], "carried_forward": [], "enabled": bool(enabled)}
+    if not final.is_dir():
+        manifest["preserved_user_content"] = report
+        atomic_write_json(staging / "manifest.json", manifest)
+        return
+    generated = set((manifest.get("generated_hashes") or {}).keys())
+    old_hashes = {}
+    try:
+        old_manifest = json.loads((final / "manifest.json").read_text(encoding="utf-8"))
+        old_hashes = old_manifest.get("generated_hashes") or {}
+    except (OSError, ValueError, TypeError):
+        pass
+    old_files = [p for p in final.rglob("*") if p.is_file()]
+    # Preserve user-created files first so a conflict candidate can never overwrite them.
+    for old in old_files:
+        rel = old.relative_to(final).as_posix()
+        if rel == "manifest.json" or rel in generated:
+            continue
+        target = staging / Path(rel)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old, target)
+            report["carried_forward"].append(rel)
+    for old in old_files:
+        rel = old.relative_to(final).as_posix()
+        if rel == "manifest.json" or rel not in generated:
+            continue
+        target = staging / Path(rel)
+        if not target.exists():
+            continue
+        old_digest = sha256_file(old)
+        prior_generated = old_hashes.get(rel)
+        is_edited = prior_generated is None or old_digest != prior_generated
+        if not is_edited:
+            continue
+        generated_bytes = target.read_bytes()
+        candidate = _candidate_path(target, generated_bytes) if enabled else None
+        if enabled and candidate is not None and not candidate.exists():
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            candidate.write_bytes(generated_bytes)
+        shutil.copy2(old, target)
+        report["conflicts"].append({
+            "path": rel, "candidate": candidate.relative_to(staging).as_posix() if candidate else None,
+            "reason": "existing file differs from its last generated hash" if prior_generated
+                      else "no previous generated hash; preserved conservatively",
+            "preserved_visible": bool(enabled),
+        })
+    manifest["preserved_user_content"] = report
+    atomic_write_json(staging / "manifest.json", manifest)
+
+
 def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bool = False,
                formats: list[str] | None = None, split: str = "book", bilingual: bool = False,
                with_figures: bool = True, document=None, layout_fix: bool = True,
@@ -670,7 +973,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                visual_ai: dict | None = None, table_ai: dict | None = None,
                review_tables: bool = True, render_colspan: bool = True,
                cloud_document_transfer: bool = False,
-               summary: bool = False, summary_ai: object | None = None) -> dict:
+               summary: bool = False, summary_ai: object | None = None,
+               caption_alignment: bool = True, preserve_user_edits: bool = True) -> dict:
     """Whole-book gate + atomic Markdown/Obsidian export. Unverified chunks are exported only when allowed and are
     clearly marked."""
     job = ledger.job(job_id)
@@ -700,6 +1004,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     staging.mkdir(parents=True)
     assets: list[dict] = []
     crop_report: dict = {}
+    asset_retention_report: dict = {}
+    caption_alignment_report: dict = {}
     table_reports = list(getattr(document, "table_repair_reports", None) or [])
     table_review_reports: list[dict] = []
     src = Path(job["source_path"] or "")
@@ -710,9 +1016,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             doc = document or extract(src)
             assets = asset_mod.extract_assets(src, doc, staging / "assets")
             job_chapters = {c["chapter"] for c in chunks}
-            for a in [a for a in assets if a.get("chapter") not in job_chapters]:
-                # figures of chapters this job did not translate (tab start --chapters): not exported, not checked
-                (staging / "assets" / a["file"]).unlink(missing_ok=True)
+            out_of_scope = [a for a in assets if a.get("chapter") not in job_chapters]
             assets = [a for a in assets if a.get("chapter") in job_chapters]
             if src.suffix.lower() == ".pdf":
                 from .figure_repair import repair_assets
@@ -723,7 +1027,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             from .crop_team import run_crop_team
             crep = run_crop_team(src, assets, staging / "assets", ai=crop_ai)
             crop_report = {"checked": crep["checked"], "counts": crep["counts"], "applied": crep["applied"],
-                           "ai_error": crep["ai_error"]}
+                           "ai_error": crep["ai_error"], "findings": crep.get("findings", []),
+                           "out_of_scope_assets": [a.get("id") for a in out_of_scope]}
             ocr_cfg = extraction_cfg.get("ocr") or {}
             if ocr_cfg.get("figure_text"):
                 figure_text_report = {"enabled": True, "read": 0, "warnings": []}
@@ -755,9 +1060,15 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                     figure_text_report["warnings"].append(
                         "Set extraction.ocr.model to a local Ollama vision model to read figure text")
                 crop_report["figure_text"] = figure_text_report
-            assets = [a for a in assets if not (a.get("excluded") or a.get("drop"))]
+            assets, asset_retention_report = _retain_unproven_assets(assets, crop_report, staging / "assets")
+            source_blocks = [b for c in chunks for b in c["blocks"]]
+            caption_alignment_report = _align_final_assets(
+                ledger, job_id, assets, source_blocks, enabled=caption_alignment)
         except Exception as e:  # noqa: BLE001 - figures must never block the text export
             ledger.event(job_id, "assets_failed", error=str(e)[:300])
+            if not caption_alignment_report:
+                caption_alignment_report = {"enabled": bool(caption_alignment), "unresolved": [
+                    {"detail": f"final asset/caption alignment could not be completed: {str(e)[:250]}"}]}
     if review_tables and table_ai and src.suffix.lower() == ".pdf" and src.exists() and document is not None:
         try:
             from .tables import review_suspect_tables
@@ -889,7 +1200,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 if a.get("cell") and b["kind"] == "table":
                     continue                                   # already rendered inside its cell
                 cap_id = a.get("caption_block_id") or ""
-                cap = translated(cap_id)
+                cap = translated(cap_id) or str(a.get("caption") or "")
                 head, notes = split_caption(cap)
                 lines.append(f"![[assets/{a['file']}]]" + (f"\n*{head}*" if head else "")
                              + "".join(f"\n- {n}" for n in notes))
@@ -899,7 +1210,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                     if callout:
                         lines.append(callout)
                 if bilingual:
-                    src_head, src_notes = split_caption(book_src.get(cap_id, ""))
+                    src_head, src_notes = split_caption(book_src.get(cap_id, str(a.get("caption") or "")))
                     if src_head.strip():
                         lines.append(source_quote(src_head))
                     if src_notes:
@@ -908,7 +1219,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         if asset.get("anchor_block_id") in book_src:
             continue
         lines = chapters.setdefault(int(asset.get("chapter", 0) or 0), [])
-        cap = translated(asset.get("caption_block_id") or "")
+        cap = translated(asset.get("caption_block_id") or "") or str(asset.get("caption") or "")
         head, notes = split_caption(cap)
         lines.append(f"![[assets/{asset['file']}]]" + (f"\n*{head}*" if head else "")
                      + "".join(f"\n- {note}" for note in notes))
@@ -950,6 +1261,10 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         manifest["crop_team"] = crop_report
     if typography:
         manifest["typography"] = {"chapters": len(chapters), "changes": typography_changes}
+    if asset_retention_report:
+        manifest["asset_retention"] = asset_retention_report
+    if caption_alignment_report:
+        manifest["caption_alignment"] = caption_alignment_report
     if summary_result is not None:
         manifest["summaries"] = {
             "attempted": len(summary_result),
@@ -1037,14 +1352,22 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     missing = expected - present
     manifest["text_guard"] = {"restored_notes": restored, "missing_words": sum(missing.values()),
                               "missing_examples": sorted(missing)[:20]}
+    manifest["generated_hashes"] = {
+        p.relative_to(staging).as_posix(): sha256_file(p)
+        for p in staging.rglob("*") if p.is_file() and p.name != "manifest.json"
+    }
     atomic_write_json(staging / "manifest.json", manifest)
     if restored or missing:
         ledger.event(job_id, "text_guard", restored=restored, missing_words=sum(missing.values()))
+    _preserve_existing_export(final, staging, manifest, enabled=preserve_user_edits)
+    preserved = manifest.get("preserved_user_content") or {}
+    if preserved.get("conflicts") or preserved.get("carried_forward"):
+        ledger.event(job_id, "export_user_content_preserved",
+                     conflicts=preserved.get("conflicts", []),
+                     carried_forward=preserved.get("carried_forward", []))
     backup = None
-    if final.exists():   # only now, when the new export is complete: keep exactly one previous version
-        for old_backup in out_root.glob(f".previous-{glob_escape(slug)}-*"):
-            shutil.rmtree(old_backup, ignore_errors=True)
-        backup = contained(out_root, f".previous-{slug}-{int(time.time())}")
+    if final.exists():   # preserve every previous output; never prune user data from older exports
+        backup = contained(out_root, f".previous-{slug}-{int(time.time())}-{uuid.uuid4().hex[:6]}")
         os.replace(final, backup)
     try:
         os.replace(staging, final)
@@ -1057,5 +1380,16 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             except OSError as e:
                 ledger.event(job_id, "export_restore_failed", error=str(e)[:300], backup=str(backup))
         raise
+    if backup is not None and backup.exists():
+        # Keep a single visible archive folder while preserving each complete prior version.
+        archive = contained(out_root, f".previous-{slug}")
+        try:
+            archive.mkdir(parents=True, exist_ok=True)
+            archived_version = contained(archive, f"version-{int(time.time())}-{uuid.uuid4().hex[:6]}")
+            os.replace(backup, archived_version)
+        except OSError as e:
+            # The export is already installed; leave the complete backup at its flat path if archive compaction
+            # fails, and make the recovery location explicit rather than risking user data.
+            ledger.event(job_id, "export_archive_pending", error=str(e)[:300], backup=str(backup))
     ledger.event(job_id, "exported", path=str(final), status=status)
     return {"path": str(final), "status": status, "manifest": manifest}
