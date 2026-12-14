@@ -550,13 +550,18 @@ def _html_table(text: str, render_spans: bool = True) -> str:
     width = max(1, max(len(row) for row in rows))
     header = rows[0] + [""] * (width - len(rows[0]))
     parts = ["<table>", "<thead><tr>"]
-    parts += [f"<th>{_esc(cell)}</th>" for cell in header]
+    parts += [f"<th>{_html_cell(cell)}</th>" for cell in header]
     parts.append("</tr></thead><tbody>")
     for row in rows[1:]:
         cells = row + [""] * (width - len(row))
-        parts.append("<tr>" + "".join(f"<td>{_esc(cell)}</td>" for cell in cells) + "</tr>")
+        parts.append("<tr>" + "".join(f"<td>{_html_cell(cell)}</td>" for cell in cells) + "</tr>")
     parts.append("</tbody></table>")
     return "".join(parts)
+
+
+def _html_cell(value: object) -> str:
+    """Render the portable intra-cell <br> marker as an HTML break, not literal escaped text."""
+    return "<br>".join(_esc(part) for part in str(value).split("<br>"))
 
 
 def _html_list_inner(block: dict, index: int, image_src, bilingual: bool) -> str:
@@ -814,7 +819,7 @@ def _txt_block(block: dict, index: int, bilingual: bool, render_spans: bool = Tr
         rows = [_table_cells(row) for row in _table_rows(text)]
         rows = _render_table_rows(rows, render_spans)
         # Parse escaped cells so TXT shows one column per cell without a stray escape backslash.
-        lines += [" | ".join(row) for row in rows]
+        lines += [" | ".join(cell.replace("<br>", "\n") for cell in row) for row in rows]
         if marker:
             lines.append(marker.strip())
         if rows:
@@ -1037,7 +1042,7 @@ def _w_table(text: str, render_spans: bool = True) -> str:
         cells = row + [""] * (columns - len(row))
         tcs = []
         for cell in cells:
-            run = _w_run(cell, bold=row_index == 0)
+            run = _w_run_multiline(cell.replace("<br>", "\n"), bold=row_index == 0)
             tcs.append(
                 '<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>'
                 f"<w:p>{run}</w:p></w:tc>"

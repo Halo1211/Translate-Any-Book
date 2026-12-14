@@ -431,8 +431,18 @@ def _emit_table(builder: _Builder, table) -> None:
     rows: list[str] = []
     for tr in table.find_all("tr"):
         # a figure inside a cell is placed in that cell by the exporter; its caption is not cell text
-        cells = [_norm_inline(_split_nested_figures(cell)[0])
-                 for cell in tr.find_all(["td", "th"])]
+        cells = []
+        for cell in tr.find_all(["td", "th"]):
+            import copy
+            clone = copy.copy(cell)
+            for figure in clone.find_all("figure"):
+                figure.decompose()
+            marker = "\u0000TAB_CELL_BREAK\u0000"
+            for br in clone.find_all("br"):
+                br.replace_with(marker)
+            text = clone.get_text(" ", strip=True)
+            text = re.sub(r"\s*" + re.escape(marker) + r"\s*", "<br>", text)
+            cells.append(_norm_inline(text).replace(" <br> ", "<br>"))
         if cells:
             rows.append(_join_cells(cells))
     if rows:
@@ -744,7 +754,8 @@ def _pdf_tables(page) -> list[tuple]:
         return out
     for t in found:
         try:
-            rows = [[_norm_inline(str(c or "").replace("\n", " ")).replace("|", "\\|") for c in r] for r in t.extract()]
+            rows = [[re.sub(r"\s*\n\s*", "<br>", str(c or "").strip()).replace("|", "\\|") for c in r]
+                    for r in t.extract()]
         except Exception:  # noqa: BLE001
             continue
         rows = [r for r in rows if any(c.strip() for c in r)]
@@ -752,7 +763,7 @@ def _pdf_tables(page) -> list[tuple]:
         rows = [r + [""] * (width - len(r)) for r in rows]
         keep = [c for c in range(width) if any(r[c].strip() for r in rows)]   # drop phantom empty columns
         rows = [[r[c] for c in keep] for r in rows]
-        if len(rows) < 2 or max(len(r) for r in rows) < 2:
+        if not rows or max(len(r) for r in rows) < 1:
             continue
         text = "\n".join(" | ".join(r) for r in rows)
         bbox = tuple(t.bbox)

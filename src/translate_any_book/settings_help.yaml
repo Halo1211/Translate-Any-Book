@@ -175,8 +175,13 @@
   example: "false"
   default: "true"
 "export.summary":
-  en: "Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section."
-  id: "Minta pemeriksa yang dikonfigurasi merangkum setiap bagian panjang saat ekspor. Ringkasan hanya disertakan jika angka dan satuannya memang ada di bagian tersebut."
+  en: "Ask the configured reviewer to summarize each long section during export. Summaries sit beside the full text, are tied to the source-block and translation hashes, and are omitted with a visible report if they fail evidence checks. Costs are shown before export."
+  id: "Minta pemeriksa yang dikonfigurasi merangkum setiap bagian panjang saat ekspor. Ringkasan ditempatkan di samping teks lengkap, ditautkan ke ID blok sumber dan hash terjemahan, serta tidak disertakan dan dilaporkan jika gagal pemeriksaan bukti. Biaya ditampilkan sebelum ekspor."
+  example: "true"
+  default: "false"
+"export.polish_all":
+  en: "After a job passes, optionally polish every translated paragraph before export. Each edit must pass deterministic checks and an independent semantic review; progress and unresolved items are recorded. TAB shows the estimated AI calls first. Off by default."
+  id: "Setelah pekerjaan lolos, secara opsional poles setiap paragraf terjemahan sebelum ekspor. Setiap perubahan harus lolos pemeriksaan deterministik dan pemeriksaan makna independen; progres dan item yang belum selesai dicatat. TAB menampilkan perkiraan panggilan AI terlebih dahulu. Bawaan mati."
   example: "true"
   default: "false"
 "export.visual_check":
@@ -335,6 +340,21 @@
   id: "Bagian mana yang dibaca AI pemeriksa. 'all' = semua bagian (paling aman). 'risk' = hanya bagian berisi angka, dosis, peringatan, atau yang ditandai pemeriksaan otomatis (hemat kuota). 'flagged' = hanya bagian yang ditandai pemeriksaan otomatis (paling hemat). Pada 'risk' dan 'flagged', bagian yang terjemahannya punya kalimat lebih sedikit dari aslinya tetap selalu diperiksa. Profil medical selalu memakai 'all'."
   example: "risk"
   default: "all"
+"quality.audit_repair_enabled":
+  en: "Allow `tab audit --repair` to make a bounded change to sampled awkward paragraphs. A change is kept only after deterministic checks and a separate semantic review both approve it. Off by default."
+  id: "Izinkan `tab audit --repair` mengubah sejumlah terbatas paragraf sampel yang terasa janggal. Perubahan hanya disimpan setelah pemeriksaan deterministik dan pemeriksaan makna terpisah sama-sama menyetujuinya. Bawaan mati."
+  example: "true"
+  default: "false"
+"quality.audit_repair_max":
+  en: "Maximum number of audit findings that one `tab audit --repair` command may attempt. TAB displays the upper-bound AI-call estimate before proceeding."
+  id: "Jumlah maksimum temuan audit yang dapat dicoba diperbaiki oleh satu perintah `tab audit --repair`. TAB menampilkan perkiraan batas atas panggilan AI sebelum melanjutkan."
+  example: "3"
+  default: "5"
+"quality.polish_all_enabled":
+  en: "Allow the explicit `tab polish JOB --all` command to polish all translated paragraphs. It is separate from the automatic export setting and off by default."
+  id: "Izinkan perintah eksplisit `tab polish JOB --all` untuk memoles semua paragraf terjemahan. Pengaturan ini terpisah dari pemolesan otomatis saat ekspor dan bawaan mati."
+  example: "true"
+  default: "false"
 
 "budget.max_ai_calls_per_book":
   en: "Stop and pause after this many AI requests for one book. A simple way to protect your quota. Empty = no limit."

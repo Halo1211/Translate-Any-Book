@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -405,6 +406,99 @@ def _confirm_start(args, s, doc, est) -> bool:
     return input("Continue? [y/N] ").strip().lower() in ("y", "yes", "ya")
 
 
+def _estimated_summary_sections(blocks) -> int:
+    sections = []
+    current = 0
+    chapter = None
+    for block in blocks:
+        if chapter is not None and block.get("chapter") != chapter:
+            if current:
+                sections.append(current)
+            current = 0
+        chapter = block.get("chapter")
+        kind = block.get("kind")
+        if kind == "heading":
+            if current:
+                sections.append(current)
+            current = 0
+        elif kind in ("paragraph", "list_item", "table", "caption"):
+            current += len(str(block.get("text") or ""))
+    if current:
+        sections.append(current)
+    return len(sections)
+
+
+def _pending_polish_count(db, jid: str, completion_path: Path) -> int:
+    try:
+        completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        completion = {}
+    count = 0
+    for chunk in db.chunks(jid, ("passed", "approved")):
+        for block in chunk["blocks"]:
+            if block.get("kind") != "paragraph":
+                continue
+            draft = (chunk["translation"] or {}).get(block["id"], "")
+            if not draft:
+                continue
+            source_hash = hashlib.sha256(str(block.get("text") or "").encode("utf-8")).hexdigest()
+            translation_hash = hashlib.sha256(str(draft).encode("utf-8")).hexdigest()
+            prior = completion.get(str(block["id"]), {})
+            if not isinstance(prior, dict):
+                prior = {}
+            if (prior.get("source_sha256"), prior.get("translation_sha256")) != (source_hash, translation_hash):
+                count += 1
+    return count
+
+
+def _enrichment_estimate(blocks, *, summary: bool, polish_all: bool) -> dict:
+    from .enrich import POLISH_BATCH_SIZE
+    paragraphs = [b for b in blocks if b.get("kind") == "paragraph"]
+    return {
+        "summary_calls_up_to": _estimated_summary_sections(blocks) if summary else 0,
+        "polish_paragraphs_up_to": len(paragraphs) if polish_all else 0,
+        "polish_calls_up_to": (2 * ((len(paragraphs) + POLISH_BATCH_SIZE - 1) // POLISH_BATCH_SIZE)
+                               if polish_all and paragraphs else 0),
+    }
+
+
+def _polish_call_estimate(count: int) -> int:
+    from .enrich import POLISH_BATCH_SIZE
+    return 2 * ((count + POLISH_BATCH_SIZE - 1) // POLISH_BATCH_SIZE) if count else 0
+
+
+def _confirm_enrichment(args, estimate: dict, *, action: str) -> bool:
+    total = estimate["summary_calls_up_to"] + estimate["polish_calls_up_to"]
+    if total == 0:
+        return True
+    print(f"Optional {action} AI cost estimate (before running): up to "
+          f"{estimate['summary_calls_up_to']} summary call(s) and "
+          f"{estimate['polish_calls_up_to']} whole-book polish/review call(s) "
+          f"for up to {estimate['polish_paragraphs_up_to']} paragraph(s). "
+          "Actual prices depend on the selected model.", file=sys.stderr)
+    if getattr(args, "yes", False):
+        return True
+    if not sys.stdin.isatty():
+        print("Proceeding: this optional task is explicitly enabled, and its estimate is shown above.",
+              file=sys.stderr)
+        return True
+    return input("Continue with these optional AI tasks? [y/N] ").strip().lower() in ("y", "yes", "ya")
+
+
+def _whole_book_polish(s, db, jid: str) -> dict | None:
+    if not s.data.get("export", {}).get("polish_all", False):
+        return None
+    from .enrich import polish_all
+    state_path = s.workspace / "jobs" / jid / "polish-completion.json"
+    return polish_all(db, jid, _role_enricher(s, "reviewer_1"), state_path)
+
+
+def _role_attempt_estimate(s, role: str) -> int:
+    spec = s.data.get("roles", {}).get(role) or {}
+    routes = int(bool(spec.get("route"))) + len(spec.get("fallbacks") or [])
+    return routes * (int(s.data.get("orchestration", {}).get("retry_limit", 2)) + 1)
+
+
 def _job_settings_problem(job, s) -> str | None:
     """Resume must not silently translate the rest of a book into another language (a mixed-language book)."""
     from .checks import pack_code
@@ -648,17 +742,36 @@ def cmd_start(args):
     if job["state"] in ("cancelled",):
         print("This job was cancelled.", file=sys.stderr)
         return EXIT_ERR
+    ex = s.data.get("export", {})
+    if args.export and (ex.get("summary") or ex.get("polish_all")):
+        chunks_for_estimate = db.chunks(job_id)
+        blocks_for_estimate = [b for c in chunks_for_estimate for b in c["blocks"]]
+        extra_estimate = _enrichment_estimate(
+            blocks_for_estimate, summary=bool(ex.get("summary")), polish_all=bool(ex.get("polish_all")))
+        if ex.get("polish_all") and job["state"] in ("translated", "needs_human"):
+            n = _pending_polish_count(db, job_id, s.workspace / "jobs" / job_id / "polish-completion.json")
+            extra_estimate["polish_paragraphs_up_to"] = n
+            extra_estimate["polish_calls_up_to"] = _polish_call_estimate(n)
+        if not _confirm_enrichment(args, extra_estimate, action="export enrichment"):
+            return EXIT_PAUSED
     eng = Engine(s, db, log=lambda m: print(m, file=sys.stderr))
     print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
     res = eng.run(job_id, limit=args.limit)
-    out(args, {"job": job_id, **res}, _status_text(db, job_id))
+    result_obj = {"job": job_id, **res}
+    human_status = _status_text(db, job_id)
     st = db.job(job_id)["state"]
+    export_status = None
     if args.export and st == "translated":
         from .pipeline import export_job
-        ex = s.data.get("export", {})
+        if is_book:
+            export_document = doc
+        else:
+            from .prepare import load_document
+            export_document = load_document(s.workspace / "jobs" / job_id / "document.json")
+        polish_report = _whole_book_polish(s, db, job_id)
         extraction = s.data.get("extraction", {})
         r = export_job(
-            db, job_id, s.workspace / "output", document=doc,
+            db, job_id, s.workspace / "output", document=export_document,
             with_figures=ex.get("figures", True),
             layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
             crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
@@ -671,12 +784,20 @@ def cmd_start(args):
             bilingual=bool(ex.get("bilingual")),
             summary=ex.get("summary", False),
             summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+            polish_report=polish_report,
         )
-        print(f"Exported to {r['path']}")
+        export_status = r["status"]
+        result_obj["export"] = r
+        human_status += f"\nExported to {r['path']}"
+        if export_status == "enrichment_incomplete":
+            human_status += "\nExport enrichment is incomplete; see the manifest for rejected or unreviewed items."
+    out(args, result_obj, human_status)
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
     finished = st == "translated" or (st == "partial" and res.get("limit_reached")
                                       and not res.get("errors") and not res.get("stop_reason"))
+    if finished and export_status == "enrichment_incomplete":
+        return EXIT_GATE
     return EXIT_OK if finished else EXIT_PAUSED
 
 
@@ -812,6 +933,17 @@ def cmd_export(args):
         s = _effective_for_book(s, source_path)
     try:
         ex = s.data.get("export", {})
+        if ex.get("summary") or ex.get("polish_all"):
+            chunks_for_estimate = db.chunks(jid)
+            blocks_for_estimate = [b for c in chunks_for_estimate for b in c["blocks"]]
+            extra_estimate = _enrichment_estimate(
+                blocks_for_estimate, summary=bool(ex.get("summary")), polish_all=bool(ex.get("polish_all")))
+            if ex.get("polish_all"):
+                n = _pending_polish_count(db, jid, s.workspace / "jobs" / jid / "polish-completion.json")
+                extra_estimate["polish_paragraphs_up_to"] = n
+                extra_estimate["polish_calls_up_to"] = _polish_call_estimate(n)
+            if not _confirm_enrichment(args, extra_estimate, action="export enrichment"):
+                return EXIT_PAUSED
         fmts = [f.strip() for f in (args.format or ",".join(ex.get("formats") or ["obsidian"])).split(",") if f.strip()]
         from .exporters import FORMATS
         bad = [f for f in fmts if f not in FORMATS]
@@ -819,6 +951,7 @@ def cmd_export(args):
             print(f"Unknown format(s): {', '.join(bad)}. Choose from: {', '.join(FORMATS)}", file=sys.stderr)
             return EXIT_CONFIG
         from .prepare import load_document
+        polish_report = _whole_book_polish(s, db, jid)
         r = export_job(db, jid, Path(args.out) if args.out else s.workspace / "output", args.allow_unverified,
                        document=load_document(s.workspace / "jobs" / jid / "document.json"),
                        layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
@@ -828,11 +961,12 @@ def cmd_export(args):
                            "review_tables_with_ai", True) else None,
                        review_tables=s.data.get("extraction", {}).get("review_tables_with_ai", True),
                        render_colspan=ex.get("render_colspan", True),
-                       cloud_document_transfer=s.data.get("privacy", {}).get("cloud_document_transfer") is True,
-                       formats=fmts, split=args.split or ex.get("split", "book"),
-                       bilingual=args.bilingual or bool(ex.get("bilingual")),
-                       with_figures=ex.get("figures", True), summary=ex.get("summary", False),
-                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
+                        cloud_document_transfer=s.data.get("privacy", {}).get("cloud_document_transfer") is True,
+                        formats=fmts, split=args.split or ex.get("split", "book"),
+                        bilingual=args.bilingual or bool(ex.get("bilingual")),
+                        with_figures=ex.get("figures", True), summary=ex.get("summary", False),
+                        summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+                        polish_report=polish_report)
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return EXIT_GATE
@@ -864,7 +998,7 @@ def cmd_export(args):
         lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
     lines.append("Open this folder with: tab open")
     out(args, r, "\n".join(lines))
-    return EXIT_OK
+    return EXIT_GATE if r["status"] == "enrichment_incomplete" else EXIT_OK
 
 
 def cmd_audit(args):
@@ -876,28 +1010,69 @@ def cmd_audit(args):
     if errs:
         print("Cannot audit - fix these first:\n" + "\n".join("  - " + e for e in errs), file=sys.stderr)
         return EXIT_CONFIG
-    result = Engine(s, db).audit(jid, args.sample)
-    out(args, result, f"Audited {result['sampled']} paragraph(s); {len(result['findings'])} finding(s).")
+    repair = bool(args.repair)
+    if repair and not s.data.get("quality", {}).get("audit_repair_enabled", False):
+        print("Audit repair is off. Enable quality.audit_repair_enabled after reviewing its AI cost, then retry.",
+              file=sys.stderr)
+        return EXIT_CONFIG
+    repair_limit = int(s.data.get("quality", {}).get("audit_repair_max", 5))
+    if repair:
+        route_attempts = _role_attempt_estimate(s, "reviewer_1") + repair_limit * (
+            _role_attempt_estimate(s, "translator") + _role_attempt_estimate(s, "reviewer_2"))
+        print(f"Optional audit repair estimate (before running): up to {repair_limit} finding(s), "
+              f"{1 + 2 * repair_limit} logical AI call(s) and {route_attempts} possible provider attempt(s) "
+              f"at configured retry/fallback limits. Actual prices depend on the selected models.",
+              file=sys.stderr)
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("Add --yes to confirm in non-interactive mode.", file=sys.stderr)
+                return EXIT_PAUSED
+            if input("Continue with audit repair? [y/N] ").strip().lower() not in ("y", "yes", "ya"):
+                return EXIT_PAUSED
+    result = Engine(s, db).audit(jid, args.sample, repair=repair, repair_limit=repair_limit)
+    extra = result.get("repair") or {}
+    human = f"Audited {result['sampled']} paragraph(s); {len(result['findings'])} finding(s)."
+    if repair:
+        human += f" Repair accepted {len(extra.get('accepted', []))}; unresolved finding IDs: " \
+                 f"{', '.join(map(str, extra.get('unresolved', []))) or 'none'}."
+    out(args, result, human)
     return EXIT_OK
 
 
 def cmd_polish(args):
-    from .enrich import polish_sample
+    from .enrich import polish_all, polish_sample
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
     source_path = db.job(jid).get("source_path")
     if source_path:
         s = _effective_for_book(s, source_path)
-    result = polish_sample(db, jid, _role_enricher(s, "reviewer_1"), args.sample)
+    if args.all:
+        if not s.data.get("quality", {}).get("polish_all_enabled", False):
+            print("Full-book polish is off. Enable quality.polish_all_enabled, then run `tab polish JOB --all`.",
+                  file=sys.stderr)
+            return EXIT_CONFIG
+        completion_path = s.workspace / "jobs" / jid / "polish-completion.json"
+        count = _pending_polish_count(db, jid, completion_path)
+        estimate = {"summary_calls_up_to": 0, "polish_paragraphs_up_to": count,
+                    "polish_calls_up_to": _polish_call_estimate(count)}
+        if not _confirm_enrichment(args, estimate, action="full-book polish"):
+            return EXIT_PAUSED
+        result = polish_all(db, jid, _role_enricher(s, "reviewer_1"), completion_path)
+    else:
+        result = polish_sample(db, jid, _role_enricher(s, "reviewer_1"), args.sample)
     if args.json:
         return out(args, result) or EXIT_OK
-    print(f"Polished sample: {result.get('sampled', 0)} sampled, "
-          f"{len(result.get('polished', []))} accepted, {len(result.get('rejected', []))} rejected.")
+    label = "Full book" if args.all else "Sample"
+    print(f"{label} polish: {result.get('sampled', 0)} sampled, "
+          f"{len(result.get('polished', []))} accepted, {len(result.get('rejected', []))} rejected, "
+          f"{len(result.get('unreviewed', []))} unreviewed.")
     if result.get("note"):
         print("Note: " + result["note"])
     for rejected in result.get("rejected", []):
         print(f"  ! {rejected.get('id')}: {rejected.get('detail')}")
+    for block_id in result.get("unreviewed", []):
+        print(f"  ! {block_id}: no complete review; original translation retained")
     return EXIT_OK
 
 
@@ -1081,13 +1256,17 @@ def build_parser():
             sp.add_argument("--yes", "-y", action="store_true", help=argparse.SUPPRESS)
         sp.add_argument("--export", action="store_true")
         sp.set_defaults(fn=fn)
-    sp = sub.add_parser("audit", help="language audit of a sample of passed paragraphs (reports only)")
+    sp = sub.add_parser("audit", help="language audit of a sample of passed paragraphs (reports findings)")
     sp.add_argument("job", nargs="?")
     sp.add_argument("--sample", type=int, default=30)
+    sp.add_argument("--repair", action="store_true", help="bounded repair; requires quality.audit_repair_enabled")
+    sp.add_argument("--yes", action="store_true", help="confirm the displayed AI-call estimate")
     sp.set_defaults(fn=cmd_audit)
-    sp = sub.add_parser("polish", help="polish a sample of translated paragraphs (safe changes only)")
+    sp = sub.add_parser("polish", help="polish translated paragraphs (safe changes only)")
     sp.add_argument("job", nargs="?")
     sp.add_argument("--sample", type=_positive_int, default=60, help="number of paragraphs to sample")
+    sp.add_argument("--all", action="store_true", help="polish every eligible paragraph; requires opt-in setting")
+    sp.add_argument("--yes", action="store_true", help="confirm the displayed AI-call estimate")
     sp.set_defaults(fn=cmd_polish)
     sp = sub.add_parser("coverage", help="prove nothing was lost: source -> extraction -> translation (no AI)")
     sp.add_argument("job", nargs="?")
@@ -1130,6 +1309,7 @@ def build_parser():
     sp.add_argument("--format", help="comma list: obsidian,markdown,docx,pdf,epub,html,txt (default from settings)")
     sp.add_argument("--split", choices=["book", "chapter"], help="one file for the whole book or one per chapter")
     sp.add_argument("--bilingual", action="store_true", help="show the original text under each translated block")
+    sp.add_argument("--yes", action="store_true", help="confirm displayed optional AI-call estimates")
     sp.set_defaults(fn=cmd_export)
     sp = sub.add_parser("dashboard", help="live progress view (no AI calls)")
     sp.add_argument("--web", action="store_true", help="open the local web dashboard (127.0.0.1 only)")

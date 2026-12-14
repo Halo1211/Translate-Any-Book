@@ -52,6 +52,9 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `quality.reviewers` | How many independent reviewers check every part: 1 or 2. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
 | `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
+| `quality.audit_repair_enabled` | Allow `tab audit --repair` to make a bounded change to sampled awkward paragraphs. A change is kept only after deterministic checks and a separate semantic review both approve it. Off by default. | `false` | `true` |
+| `quality.audit_repair_max` | Maximum number of audit findings that one `tab audit --repair` command may attempt. TAB displays the upper-bound AI-call estimate before proceeding. | `5` | `3` |
+| `quality.polish_all_enabled` | Allow the explicit `tab polish JOB --all` command to polish all translated paragraphs. It is separate from the automatic export setting and off by default. | `false` | `true` |
 
 ## Who does which job
 
@@ -141,7 +144,8 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.render_colspan` | Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text. | `true` | `false` |
 | `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
-| `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
+| `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries sit beside the full text, are tied to the source-block and translation hashes, and are omitted with a visible report if they fail evidence checks. Costs are shown before export. | `false` | `true` |
+| `export.polish_all` | After a job passes, optionally polish every translated paragraph before export. Each edit must pass deterministic checks and an independent semantic review; progress and unresolved items are recorded. TAB shows the estimated AI calls first. Off by default. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
 
 ## Start-up logo
