@@ -660,8 +660,13 @@ def cmd_start(args):
             bilingual=bool(ex.get("bilingual")),
             summary=ex.get("summary", False),
             summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+            caption_alignment=ex.get("caption_alignment", True),
+            preserve_user_edits=ex.get("preserve_user_edits", True),
         )
         print(f"Exported to {r['path']}")
+        preserved = (r.get("manifest") or {}).get("preserved_user_content") or {}
+        if preserved.get("conflicts"):
+            print(f"  kept {len(preserved['conflicts'])} edited file(s); generated candidates are beside them.")
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
     finished = st == "translated" or (st == "partial" and res.get("limit_reached")
@@ -736,6 +741,74 @@ def cmd_resume(args):
     args.book = args.job
     args.yes = True
     return cmd_start(args)
+
+
+def cmd_upgrade(args):
+    """Re-extract a saved job and carry forward only exact source matches."""
+    from .pipeline import Engine, estimate, plan_chunks, upgrade_job
+    from .prepare import is_ocr_block_id, load_document, pending_ocr_pages, prepare_document, save_document
+
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    old_job = db.job(jid)
+    source = Path(old_job.get("source_path") or "")
+    if not source.is_file():
+        print(f"Cannot upgrade: the original source is unavailable: {source}", file=sys.stderr)
+        return EXIT_CONFIG
+    s = _effective_for_book(s, source)
+    problem = _job_settings_problem(old_job, s)
+    if problem:
+        print(problem, file=sys.stderr)
+        return EXIT_CONFIG
+    if not s.data.get("extraction", {}).get("incremental_upgrade", True):
+        print("Incremental upgrade is disabled (extraction.incremental_upgrade).", file=sys.stderr)
+        return EXIT_CONFIG
+    errs = config.validate(s, for_run=True)
+    if errs:
+        print("Cannot upgrade - fix these first:\n" + "\n".join("  - " + e for e in errs), file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        current = prepare_document(source, s.data.get("extraction", {}), ocr=False)
+    except Exception as e:  # noqa: BLE001 - malformed/locked sources need a clear CLI result
+        print(f"Cannot re-read {source.name}: {type(e).__name__}: {str(e)[:250]}", file=sys.stderr)
+        return EXIT_ERR
+
+    old_doc_path = s.workspace / "jobs" / jid / "document.json"
+    previous = load_document(old_doc_path)
+    if previous and previous.source_sha256 == current.source_sha256:
+        # OCR accepted for this exact source is part of the user's reviewed extraction; keep it when the
+        # current extractor still reports that same page as scanned.
+        pending = set(pending_ocr_pages(current))
+        existing_ids = {b.id for b in current.blocks}
+        for block in previous.blocks:
+            if is_ocr_block_id(block.id) and block.page in pending and block.id not in existing_ids:
+                current.blocks.append(block)
+                existing_ids.add(block.id)
+
+    max_chars = s.profile()["chunk_chars"]
+    chunks = plan_chunks(current, max_chars)
+    estimate_result = estimate(chunks, s.profile())
+    if s.data["budget"].get("confirm_before_start", True) and not args.yes:
+        if not _confirm_start(args, s, current, estimate_result):
+            return EXIT_PAUSED
+    report = upgrade_job(db, jid, current, chunks, s, allow_retranslate=args.allow_retranslate)
+    if report.get("paused"):
+        out(args, report, f"Upgrade paused: {report['changed_old_blocks']} old block(s) changed; "
+                          f"approve this with --allow-retranslate (threshold {report['threshold']}).")
+        return EXIT_PAUSED
+    new_job = report["job"]
+    save_document(current, s.workspace / "jobs" / new_job / "document.json")
+    if report.get("no_change"):
+        out(args, report, f"{new_job}: source and extractor version are unchanged; no upgrade needed.")
+        return EXIT_OK
+    result = Engine(s, db, log=lambda m: print(m, file=sys.stderr)).run(new_job, limit=args.limit)
+    report["run"] = result
+    out(args, report, f"Upgraded as {new_job}: {report['stable_blocks']} source block(s) reused, "
+                      f"{report['queued_blocks']} block(s) queued, {report['retained_blocks']} old block(s) retained. "
+                      f"{_status_text(db, new_job)}")
+    state = db.job(new_job)["state"]
+    return EXIT_OK if state == "translated" else EXIT_PAUSED
 
 
 def cmd_review(args):
@@ -821,7 +894,9 @@ def cmd_export(args):
                        formats=fmts, split=args.split or ex.get("split", "book"),
                        bilingual=args.bilingual or bool(ex.get("bilingual")),
                        with_figures=ex.get("figures", True), summary=ex.get("summary", False),
-                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
+                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+                       caption_alignment=ex.get("caption_alignment", True),
+                       preserve_user_edits=ex.get("preserve_user_edits", True))
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return EXIT_GATE
@@ -851,6 +926,14 @@ def cmd_export(args):
         lines.append("  text check: every translated word is in the notes")
     if r["status"] != "reviewed":
         lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
+    preserved = m.get("preserved_user_content") or {}
+    if preserved.get("conflicts"):
+        lines.append(f"  user edits: kept {len(preserved['conflicts'])} file(s); see the manifest for `.new` candidates.")
+    if preserved.get("carried_forward"):
+        lines.append(f"  user files: kept {len(preserved['carried_forward'])} additional file(s).")
+    alignment = m.get("caption_alignment") or {}
+    if alignment.get("unresolved"):
+        lines.append(f"  ! caption alignment: {len(alignment['unresolved'])} issue(s); see the manifest.")
     lines.append("Open this folder with: tab open")
     out(args, r, "\n".join(lines))
     return EXIT_OK
@@ -1058,6 +1141,13 @@ def build_parser():
     sp.add_argument("--redo", action="store_true", help="create a fresh job for this source")
     sp.add_argument("--allow-retranslate", action="store_true", help="confirm mass re-translation")
     sp.set_defaults(fn=cmd_start)
+    sp = sub.add_parser("upgrade", help="re-read a changed job and reuse unchanged translations")
+    sp.add_argument("job", nargs="?", help="job id or title")
+    sp.add_argument("--yes", action="store_true", help="confirm any newly queued translation work")
+    sp.add_argument("--allow-retranslate", action="store_true",
+                    help="approve an upgrade when many old source blocks changed")
+    sp.add_argument("--limit", type=_positive_int, help="only process the first N upgraded chunks")
+    sp.set_defaults(fn=cmd_upgrade)
     sub.add_parser("status", help="progress, cost and next step").set_defaults(fn=cmd_status)
     for name, fn, h in (("pause", cmd_pause, "pause after current tasks"),
                         ("cancel", cmd_cancel, "cancel a job (keeps everything done)"),

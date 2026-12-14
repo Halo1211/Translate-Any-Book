@@ -46,9 +46,11 @@ DEFAULTS: dict = {
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
                    "repair_pdf_reading_order": True, "repair_text": True,
                    "repair_tables": True, "review_tables_with_ai": True,
+                   "incremental_upgrade": True,
                    "ocr": {"enabled": False, "endpoint": "http://127.0.0.1:11434", "model": None, "dpi": 200}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
-               "layout_fix": True, "highlight": True, "summary": False, "visual_check": False, "render_colspan": True},
+               "layout_fix": True, "highlight": True, "summary": False, "visual_check": False, "render_colspan": True,
+               "caption_alignment": True, "preserve_user_edits": True},
     "providers": {},                   # id -> {kind, enabled, ...}
     "roles": {r: {"route": None, "fallbacks": []} for r in AI_ROLES},
     "orchestration": {"max_workers": None, "timeout_seconds": 600, "retry_limit": 2,
@@ -161,11 +163,12 @@ def _type_problems(d: dict) -> list[str]:
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
             errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
-    for key in ("repair_tables", "review_tables_with_ai"):
+    for key in ("repair_tables", "review_tables_with_ai", "incremental_upgrade"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"extraction.{key} must be true or false (got {v!r})")
-    for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "visual_check", "render_colspan"):
+    for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "visual_check", "render_colspan",
+                "caption_alignment", "preserve_user_edits"):
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"export.{key} must be true or false (got {v!r})")

@@ -165,6 +165,21 @@
   id: "Izinkan peran vision opsional memeriksa tabel PDF yang masih mencurigakan setelah perbaikan lokal. Hanya berjalan jika rute vision yang diizinkan tersedia; hasil yang diterima disimpan dalam cache dan dilaporkan saat ekspor."
   example: "false"
   default: "true"
+"extraction.incremental_upgrade":
+  en: "Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval."
+  id: "Izinkan `tab upgrade JOB` membaca ulang buku yang berubah atau hasil ekstraksi yang lebih baru sambil mempertahankan terjemahan yang benar-benar sama. Blok sumber lama yang tidak cocok tetap disimpan dan dilaporkan; perubahan besar perlu persetujuan."
+  example: "false"
+  default: "true"
+"export.caption_alignment":
+  en: "Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image."
+  id: "Periksa kembali hubungan gambar dan keterangan setelah perbaikan potongan, serta gunakan koreksi yang sudah ditinjau dari `workspace/jobs/JOB/caption-corrections.yaml`, dengan format `assets: {ID_ASET: {caption_block_id: ID_BLOK, anchor_block_id: ID_BLOK}}`. Koreksi tidak valid akan dilaporkan dan tidak pernah membuang keterangan atau gambar."
+  example: "false"
+  default: "true"
+"export.preserve_user_edits":
+  en: "Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates."
+  id: "Sebelum mengganti hasil ekspor, bandingkan catatan dengan hash hasil sebelumnya. Pertahankan file yang diedit atau tidak terlacak, lalu tulis versi baru di sampingnya sebagai kandidat `.new.md`."
+  example: "false"
+  default: "true"
 
 "providers.<id>.kind":
   en: "Which AI tool or service this entry is: claude_code, codex, opencode, hermes, gemini_cli, ollama, openai_compatible, anthropic_api, gemini_api and more. Run `tab providers` to see them all."
