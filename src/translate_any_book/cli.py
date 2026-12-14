@@ -66,9 +66,12 @@ def cmd_doctor(args):
     from .hardware import scan
     from .providers import detect_installed
     s = _settings(args)
+    hardware = scan()
+    from .ocr_engines import inspect_engines
+    ocr_engines = inspect_engines(hardware=hardware, config=s.data.get("extraction", {}))
     rep = {"version": __version__, "python": sys.version.split()[0], "settings": str(s.path) if s.path else None,
-           "settings_problems": config.validate(s), "hardware": scan(), "harnesses": detect_installed(),
-           "workspace": str(s.workspace)}
+           "settings_problems": config.validate(s), "hardware": hardware, "harnesses": detect_installed(),
+           "ocr_engines": ocr_engines, "workspace": str(s.workspace)}
     if args.json:
         return out(args, rep) or EXIT_OK
     print(f"Translate Any Book {__version__}  (Python {rep['python']})")
@@ -78,6 +81,14 @@ def cmd_doctor(args):
     print(f"Hardware : {hw['cpu_cores']} CPU cores, RAM {hw['ram_total_gb']} GB, "
           f"GPU {', '.join(g['name'] + ' ' + str(g.get('vram_gb')) + ' GB' for g in hw['gpus']) or 'none detected'}")
     print(f"Suggested profile: {hw['suggested_profile']}  ({hw['why']})")
+    print("OCR engines:")
+    for engine in ("mineru", "ollama", "rapidocr"):
+        info = ocr_engines[engine]
+        installed = "installed" if info.get("installed") else "not installed"
+        model = "model present" if info.get("model_present") else (
+            "model status n/a" if info.get("model_present") is None else "model missing")
+        print(f"  {engine:<9} {installed}; {model}; GPU {info.get('gpu_gb') or 0:g} GB")
+    print(f"Recommended OCR: {ocr_engines['recommended']} ({ocr_engines['reason']})")
     print("AI tools on this computer:")
     support = {"verified": "tested with TAB", "untested": "may work, not tested with TAB yet",
                "experimental": "experimental"}
@@ -607,6 +618,20 @@ def cmd_start(args):
         return EXIT_CONFIG
     if is_book:
         doc, chunks, est = _prepare(args, s)
+        if doc.format == "pdf" and s.data.get("extraction", {}).get("split_ratio_gate", True):
+            from .pdf_repair import SPLIT_RATIO_THRESHOLD, split_candidates, split_ratio
+            ratio = split_ratio(doc)
+            if ratio > SPLIT_RATIO_THRESHOLD and not getattr(args, "allow_split_risk", False):
+                pairs = split_candidates(doc)
+                details = "\n".join(
+                    f"  page {p['page'] or '?'}: {p['left']} -> {p['right']}" for p in pairs[:20]
+                )
+                more = f"\n  ... and {len(pairs) - 20} more pair(s)" if len(pairs) > 20 else ""
+                print(f"PDF split-ratio safety gate: {ratio:.1%} of adjacent paragraphs still appear split "
+                      f"(limit {SPLIT_RATIO_THRESHOLD:.0%}). Translation has not started. Inspect these pairs:\n"
+                      f"{details}{more}\nAfter inspection, explicitly continue with --allow-split-risk.",
+                      file=sys.stderr)
+                return EXIT_PAUSED
         if args.redo or any(j["title"] == doc.title and j["format"] == doc.format and
                             j["source_sha256"] != doc.source_sha256 for j in db.jobs()):
             prior = [j for j in db.jobs() if j["title"] == doc.title and j["format"] == doc.format and
@@ -625,6 +650,22 @@ def cmd_start(args):
                 return EXIT_PAUSED
         # only now (confirmed): scanned pages may be read by the local vision model, before chunking and the job
         doc, chunks = _apply_selected_ocr(args, s, doc)
+        if s.data.get("extraction", {}).get("repair_continuations", False):
+            from .prepare import repair_continuations
+            from .pipeline import plan_chunks
+            selected = _parse_chapters(getattr(args, "chapters", None))
+            cache_path = (s.workspace / "continuation-decisions" /
+                          f"{doc.source_sha256}.json")
+            repair_report = repair_continuations(
+                doc, _continuation_reviewers(s), cache_path, selected_chapters=selected,
+            )
+            if repair_report["applied"]:
+                print(f"Verified and joined {len(repair_report['applied'])} source continuation(s).")
+            elif repair_report.get("pending"):
+                print("No continuation was changed: reviewers did not agree or were unavailable.")
+            chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+            if selected:
+                chunks = [chunk for chunk in chunks if chunk["chapter"] in selected]
         job_id = db.create_job(doc, chunks, s.data["translation"]["target_language"], s.data,
                                force_new=bool(args.redo))
         from .prepare import save_document
@@ -646,6 +687,7 @@ def cmd_start(args):
     res = eng.run(job_id, limit=args.limit)
     out(args, {"job": job_id, **res}, _status_text(db, job_id))
     st = db.job(job_id)["state"]
+    export_status = None
     if args.export and st == "translated":
         from .pipeline import export_job
         ex = s.data.get("export", {})
@@ -654,6 +696,8 @@ def cmd_start(args):
             db, job_id, s.workspace / "output", document=doc,
             with_figures=ex.get("figures", True),
             layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+            audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
+            typography=ex.get("typography", True),
             crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
             visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
             table_ai=_role_ai(s, "vision") if extraction.get("review_tables_with_ai", True) else None,
@@ -664,13 +708,28 @@ def cmd_start(args):
             bilingual=bool(ex.get("bilingual")),
             summary=ex.get("summary", False),
             summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+            caption_alignment=ex.get("caption_alignment", True),
+            preserve_user_edits=ex.get("preserve_user_edits", True),
         )
+        export_status = r["status"]
+        if s.data.get("export", {}).get("audit_book_gate", True) and Path(r["path"]).is_dir():
+            book_audit = _run_book_audit(s, db, job_id, Path(r["path"]))
+            export_status = "unverified" if not book_audit["gate"]["passed"] else export_status
+            if not quiet:
+                print(f"Book audit {'passed' if book_audit['gate']['passed'] else 'failed'}: "
+                      f"{book_audit['report_path']}", file=sys.stderr)
         if not quiet:
-            print(f"Exported to {r['path']}")
+            print(f"Exported ({export_status}) to {r['path']}")
+        preserved = (r.get("manifest") or {}).get("preserved_user_content") or {}
+        if preserved.get("conflicts") and not quiet:
+            print(f"  kept {len(preserved['conflicts'])} edited file(s); generated candidates are beside them.")
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
     finished = st == "translated" or (st == "partial" and res.get("limit_reached")
                                       and not res.get("errors") and not res.get("stop_reason"))
+    if export_status == "unverified":
+        print("Export completion gate failed; see manifest.json and the saved audit report.", file=sys.stderr)
+        return EXIT_GATE
     return EXIT_OK if finished else EXIT_PAUSED
 
 
@@ -743,6 +802,74 @@ def cmd_resume(args):
     return cmd_start(args)
 
 
+def cmd_upgrade(args):
+    """Re-extract a saved job and carry forward only exact source matches."""
+    from .pipeline import Engine, estimate, plan_chunks, upgrade_job
+    from .prepare import is_ocr_block_id, load_document, pending_ocr_pages, prepare_document, save_document
+
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    old_job = db.job(jid)
+    source = Path(old_job.get("source_path") or "")
+    if not source.is_file():
+        print(f"Cannot upgrade: the original source is unavailable: {source}", file=sys.stderr)
+        return EXIT_CONFIG
+    s = _effective_for_book(s, source)
+    problem = _job_settings_problem(old_job, s)
+    if problem:
+        print(problem, file=sys.stderr)
+        return EXIT_CONFIG
+    if not s.data.get("extraction", {}).get("incremental_upgrade", True):
+        print("Incremental upgrade is disabled (extraction.incremental_upgrade).", file=sys.stderr)
+        return EXIT_CONFIG
+    errs = config.validate(s, for_run=True)
+    if errs:
+        print("Cannot upgrade - fix these first:\n" + "\n".join("  - " + e for e in errs), file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        current = prepare_document(source, s.data.get("extraction", {}), ocr=False)
+    except Exception as e:  # noqa: BLE001 - malformed/locked sources need a clear CLI result
+        print(f"Cannot re-read {source.name}: {type(e).__name__}: {str(e)[:250]}", file=sys.stderr)
+        return EXIT_ERR
+
+    old_doc_path = s.workspace / "jobs" / jid / "document.json"
+    previous = load_document(old_doc_path)
+    if previous and previous.source_sha256 == current.source_sha256:
+        # OCR accepted for this exact source is part of the user's reviewed extraction; keep it when the
+        # current extractor still reports that same page as scanned.
+        pending = set(pending_ocr_pages(current))
+        existing_ids = {b.id for b in current.blocks}
+        for block in previous.blocks:
+            if is_ocr_block_id(block.id) and block.page in pending and block.id not in existing_ids:
+                current.blocks.append(block)
+                existing_ids.add(block.id)
+
+    max_chars = s.profile()["chunk_chars"]
+    chunks = plan_chunks(current, max_chars)
+    estimate_result = estimate(chunks, s.profile())
+    if s.data["budget"].get("confirm_before_start", True) and not args.yes:
+        if not _confirm_start(args, s, current, estimate_result):
+            return EXIT_PAUSED
+    report = upgrade_job(db, jid, current, chunks, s, allow_retranslate=args.allow_retranslate)
+    if report.get("paused"):
+        out(args, report, f"Upgrade paused: {report['changed_old_blocks']} old block(s) changed; "
+                          f"approve this with --allow-retranslate (threshold {report['threshold']}).")
+        return EXIT_PAUSED
+    new_job = report["job"]
+    save_document(current, s.workspace / "jobs" / new_job / "document.json")
+    if report.get("no_change"):
+        out(args, report, f"{new_job}: source and extractor version are unchanged; no upgrade needed.")
+        return EXIT_OK
+    result = Engine(s, db, log=lambda m: print(m, file=sys.stderr)).run(new_job, limit=args.limit)
+    report["run"] = result
+    out(args, report, f"Upgraded as {new_job}: {report['stable_blocks']} source block(s) reused, "
+                      f"{report['queued_blocks']} block(s) queued, {report['retained_blocks']} old block(s) retained. "
+                      f"{_status_text(db, new_job)}")
+    state = db.job(new_job)["state"]
+    return EXIT_OK if state == "translated" else EXIT_PAUSED
+
+
 def cmd_review(args):
     s = _settings(args)
     db = _ledger(s)
@@ -789,6 +916,18 @@ def cmd_retry(args):
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
+    if args.chunk is None and s.data.get("quality", {}).get("book_repair_pass", True):
+        source_path = db.job(jid).get("source_path")
+        if source_path:
+            s = _effective_for_book(s, source_path)
+        problem = _job_settings_problem(db.job(jid), s)
+        if problem:
+            print(problem, file=sys.stderr)
+            return EXIT_CONFIG
+        from .pipeline import Engine
+        result = Engine(s, db, log=lambda m: print(m, file=sys.stderr)).run(jid, book_repair=True)
+        out(args, {"job": jid, **result}, _status_text(db, jid))
+        return EXIT_OK if not result.get("errors") and not result.get("counts", {}).get("blocked") else EXIT_PAUSED
     for c in db.chunks(jid, ("blocked",)):
         if args.chunk in (None, c["id"]):
             db.update_chunk(jid, c["id"], state="translated", repairs=0, note="retry requested")
@@ -814,8 +953,10 @@ def cmd_export(args):
             return EXIT_CONFIG
         from .prepare import load_document
         r = export_job(db, jid, Path(args.out) if args.out else s.workspace / "output", args.allow_unverified,
-                       document=load_document(s.workspace / "jobs" / jid / "document.json"),
-                       layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+                        document=load_document(s.workspace / "jobs" / jid / "document.json"),
+                        layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+                        audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
+                        typography=ex.get("typography", True),
                        crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
                        visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
                        table_ai=_role_ai(s, "vision") if s.data.get("extraction", {}).get(
@@ -826,11 +967,25 @@ def cmd_export(args):
                        formats=fmts, split=args.split or ex.get("split", "book"),
                        bilingual=args.bilingual or bool(ex.get("bilingual")),
                        with_figures=ex.get("figures", True), summary=ex.get("summary", False),
-                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
+                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+                       caption_alignment=ex.get("caption_alignment", True),
+                       preserve_user_edits=ex.get("preserve_user_edits", True))
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return EXIT_GATE
     m = r.get("manifest") or {}
+    book_audit = None
+    if s.data.get("export", {}).get("audit_book_gate", True) and Path(r["path"]).is_dir():
+        book_audit = _run_book_audit(s, db, jid, Path(r["path"]))
+        if book_audit["gate"]["failures"]:
+            r["status"] = "unverified"
+            lines_gate = "; ".join(book_audit["gate"]["failures"])
+            m["book_audit"] = {"passed": False, "failures": book_audit["gate"]["failures"]}
+        else:
+            lines_gate = ""
+            m["book_audit"] = {"passed": True, "failures": []}
+    else:
+        lines_gate = ""
     lines = [f"Exported ({r['status']}) to {r['path']}", "  obsidian : open this folder as a vault in Obsidian"]
     for fmt, files in (m.get("formats") or {}).items():
         lines.append(f"  {fmt:<9}: {len(files)} file(s) in formats\\")
@@ -856,9 +1011,23 @@ def cmd_export(args):
         lines.append("  text check: every translated word is in the notes")
     if r["status"] != "reviewed":
         lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
+    preserved = m.get("preserved_user_content") or {}
+    if preserved.get("conflicts"):
+        lines.append(f"  user edits: kept {len(preserved['conflicts'])} file(s); see the manifest for `.new` candidates.")
+    if preserved.get("carried_forward"):
+        lines.append(f"  user files: kept {len(preserved['carried_forward'])} additional file(s).")
+    alignment = m.get("caption_alignment") or {}
+    if alignment.get("unresolved"):
+        lines.append(f"  ! caption alignment: {len(alignment['unresolved'])} issue(s); see the manifest.")
+    if book_audit:
+        lines.append(f"  book audit: {'passed' if book_audit['gate']['passed'] else 'failed'} "
+                     f"({book_audit['report_path']})")
+    if lines_gate:
+        lines.append("  ! completion gate: " + lines_gate)
     lines.append("Open this folder with: tab open")
     out(args, r, "\n".join(lines))
-    return EXIT_OK
+    return EXIT_GATE if r.get("status") == "unverified" or (book_audit and not book_audit["gate"]["passed"]) \
+        else EXIT_OK
 
 
 def cmd_audit(args):
@@ -873,6 +1042,192 @@ def cmd_audit(args):
     result = Engine(s, db).audit(jid, args.sample)
     out(args, result, f"Audited {result['sampled']} paragraph(s); {len(result['findings'])} finding(s).")
     return EXIT_OK
+
+
+def _latest_export(db, jid: str) -> Path | None:
+    paths = [e.get("data", {}).get("path") for e in db.events(jid, limit=100000)
+             if e.get("type") == "exported" and e.get("data", {}).get("path")]
+    return Path(paths[-1]) if paths else None
+
+
+def _source_visual_inventory(doc, asset_inventory: list[dict]) -> dict:
+    """Best-effort PDF source frame/caption inventory, tied to page geometry and exported asset IDs."""
+    if (getattr(doc, "format", "") or "").lower() != "pdf":
+        return {"available": False, "reason": "source frame geometry is available only for PDFs"}
+    try:
+        import pymupdf
+        pdf = pymupdf.open(str(doc.source_path))
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    regions, boxes = [], []
+    try:
+        for page_no, page in enumerate(pdf, 1):
+            for idx, info in enumerate(page.get_image_info(), 1):
+                regions.append({"id": f"p{page_no}-image{idx}", "page": page_no,
+                                "kind": "image", "bbox": [round(x, 2) for x in info["bbox"]]})
+            page_text = page.get_text("blocks")
+            for idx, drawing in enumerate(page.get_drawings(), 1):
+                rect = pymupdf.Rect(drawing["rect"])
+                if rect.get_area() < 500:
+                    continue
+                enclosed = [b for b in page_text if len(b) > 4 and str(b[4]).strip()
+                            and rect.contains(pymupdf.Rect(b[:4]))]
+                if enclosed and sum(len(str(b[4])) for b in enclosed) >= 12:
+                    boxes.append({"id": f"p{page_no}-frame{idx}", "page": page_no,
+                                  "bbox": [round(x, 2) for x in rect],
+                                  "source_text_chars": sum(len(str(b[4])) for b in enclosed)})
+    finally:
+        pdf.close()
+    def matches(region, asset):
+        if int(asset.get("page") or 0) != region["page"] or not asset.get("bbox"):
+            return False
+        try:
+            a, b = pymupdf.Rect(region["bbox"]), pymupdf.Rect(asset["bbox"])
+            return a.intersects(b) and (a & b).get_area() >= 0.2 * min(a.get_area(), b.get_area())
+        except Exception:
+            return False
+    for region in regions:
+        region["asset_ids"] = [a.get("id") for a in asset_inventory if matches(region, a)]
+        region["placed"] = any(asset.get("file") and
+                               (asset.get("id") in region["asset_ids"]) for asset in asset_inventory)
+    for box in boxes:
+        page_blocks = [b for b in doc.blocks if b.page == box["page"] and b.bbox]
+        box_rect = pymupdf.Rect(box["bbox"])
+        box["block_ids"] = [b.id for b in page_blocks if box_rect.intersects(pymupdf.Rect(b.bbox))]
+        box["represented"] = bool(box["block_ids"])
+    return {"available": True, "source_image_regions": len(regions),
+            "unmatched_source_images": [r for r in regions if not r["placed"]][:100],
+            "source_text_frames": len(boxes), "unrepresented_source_frames": [b for b in boxes
+                                                                                if not b["represented"]][:100],
+            "images": regions, "frames": boxes}
+
+
+def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
+    from .enrich import coverage_report
+    from .layout_team import audit_export_assets, audit_finished_note, audit_markdown
+    from .prepare import load_document
+    from .safeio import atomic_write_json, atomic_write_text
+
+    job = db.job(jid)
+    doc = load_document(s.workspace / "jobs" / jid / "document.json")
+    if doc is None and job.get("source_path"):
+        from .extraction import extract
+        doc = extract(job["source_path"])
+    coverage = coverage_report(db, jid, doc,
+                               image_gap_review=s.data.get("export", {}).get("image_gap_review", True)) if doc else {
+                                   "source_problem": "prepared document unavailable"}
+    vault = vault or _latest_export(db, jid)
+    manifest = {}
+    layout_findings, asset_report = [], None
+    source_inventory = {"available": False, "reason": "prepared document unavailable"}
+    visual_findings = 0
+    output_findings = 0
+    if vault and vault.is_dir():
+        try:
+            manifest = json.loads((vault / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        if doc:
+            source_inventory = _source_visual_inventory(doc, manifest.get("asset_inventory") or [])
+        for note in sorted(vault.rglob("*.md")):
+            if note.name in ("00 - Layout report.md", "00 - Asset audit.md", "00 - Book audit.md",
+                             "00 - Visual check.md", "00 - Note second opinion.md"):
+                continue
+            text = note.read_text(encoding="utf-8")
+            found = audit_markdown(text, assets_dir=vault)
+            if s.data.get("export", {}).get("finished_note_audit", True):
+                found.extend(audit_finished_note(text, assets_dir=vault))
+            layout_findings.extend({"note": note.relative_to(vault).as_posix(), **f} for f in found)
+        if s.data.get("export", {}).get("crop_recheck", True):
+            asset_report = audit_export_assets(vault, manifest.get("asset_inventory") or [])
+            if asset_report["findings"]:
+                asset_lines = ["# Exported asset recheck", "",
+                               f"- Assets checked: {asset_report['checked_assets']}",
+                               f"- Findings: {asset_report['unresolved']}", ""]
+                asset_lines.extend(f"- {f['rule_id']}: {f.get('asset') or f.get('asset_id')}: {f['detail']}"
+                                   for f in asset_report["findings"])
+                atomic_write_text(vault / "00 - Asset audit.md", "\n".join(asset_lines) + "\n")
+        visual_path = vault / "00 - Visual check.md"
+        if visual_path.is_file():
+            visual_findings = max(0, len(re.findall(r"(?m)^- .+?:", visual_path.read_text(encoding="utf-8"))) - 1)
+        output_findings = int((manifest.get("output_checks") or {}).get("unresolved", 0))
+    failures = []
+    if coverage.get("source_problem"):
+        failures.append("source file could not be checked")
+    if (coverage.get("missing_from_extraction") or coverage.get("untranslated_count")
+            or coverage.get("number_mismatch_count")):
+        failures.append("source coverage or translation checks found gaps")
+    if coverage.get("source_sentences") and coverage.get("extraction_coverage_percent") is None:
+        failures.append("source coverage could not be measured")
+    if not vault or not vault.is_dir():
+        failures.append("no exported note vault exists")
+    if layout_findings:
+        failures.append("finished-note audit has unresolved findings")
+    if output_findings or (manifest.get("text_guard") or {}).get("missing_words"):
+        failures.append("translated output is missing or suspicious")
+    if asset_report and any(f["rule_id"] in ("ASSET001", "ASSET002") for f in asset_report["findings"]):
+        failures.append("an embedded or manifest asset file is missing")
+    if source_inventory.get("unmatched_source_images") or source_inventory.get("unrepresented_source_frames"):
+        failures.append("source image/frame inventory has unverified material")
+    report = {
+        "job": jid, "title": job.get("title"), "vault": str(vault) if vault else None,
+        "coverage": coverage, "finished_note_findings": layout_findings,
+        "asset_recheck": asset_report, "source_visual_inventory": source_inventory,
+        "visual_findings": visual_findings, "output_findings": output_findings,
+        "gate": {"passed": not failures, "failures": failures,
+                 "enforced": s.data.get("export", {}).get("audit_book_gate", True)},
+    }
+    if not report["gate"]["enforced"]:
+        report["gate"]["passed"] = True
+    report_path = (vault / "00 - Book audit.md") if vault and vault.is_dir() else \
+        (s.workspace / "jobs" / jid / "book-audit.json")
+    if report_path.suffix == ".md":
+        lines = [f"# Book completion audit: {job.get('title') or jid}", "",
+                 f"- Job: `{jid}`", f"- Gate: **{'passed' if report['gate']['passed'] else 'failed'}**",
+                 f"- Finished-note findings: {len(layout_findings)}",
+                 f"- Output findings: {output_findings}", f"- Visual findings: {visual_findings}",
+                 f"- Source image regions: {source_inventory.get('source_image_regions', 'not checked')}",
+                 f"- Unmatched source images: {len(source_inventory.get('unmatched_source_images') or [])}",
+                 f"- Source text frames: {source_inventory.get('source_text_frames', 'not checked')}",
+                 f"- Unrepresented frames: {len(source_inventory.get('unrepresented_source_frames') or [])}", ""]
+        lines.extend(f"- Gate issue: {reason}" for reason in failures)
+        if layout_findings:
+            lines += ["", "## Finished-note findings", ""]
+            lines.extend(f"- {f['note']}:{f['line']} {f['rule_id']}: {f['detail']}" for f in layout_findings)
+        if asset_report and asset_report["findings"]:
+            lines += ["", "## Asset recheck", ""]
+            lines.extend(f"- {f['rule_id']} {f.get('asset') or f.get('asset_id')}: {f['detail']}"
+                         for f in asset_report["findings"])
+        if coverage.get("missing"):
+            lines += ["", "## Source coverage gaps", ""]
+            lines.extend(f"- page {m.get('page') or '?'}: {m.get('sentence')}" for m in coverage["missing"])
+        atomic_write_text(report_path, "\n".join(lines) + "\n")
+        manifest["book_audit"] = {"report": report_path.name, "passed": report["gate"]["passed"],
+                                  "failures": failures}
+        if failures and report["gate"]["enforced"]:
+            manifest["status"] = "unverified"
+            index_path = vault / "00 - Index.md"
+            if index_path.is_file():
+                index = index_path.read_text(encoding="utf-8")
+                index = index.replace("Status: **reviewed**", "Status: **unverified**")
+                if "Whole-book audit has unresolved findings" not in index:
+                    index += "\n> [!warning] Whole-book audit has unresolved findings. See `00 - Book audit.md`.\n"
+                atomic_write_text(index_path, index)
+        atomic_write_json(vault / "manifest.json", manifest)
+    else:
+        atomic_write_json(report_path, report)
+    report["report_path"] = str(report_path)
+    return report
+
+
+def cmd_audit_book(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    result = _run_book_audit(s, db, jid)
+    out(args, result, f"Book audit {'passed' if result['gate']['passed'] else 'failed'}; "
+                      f"{len(result['gate']['failures'])} gate issue(s). Report: {result['report_path']}")
+    return EXIT_OK if result["gate"]["passed"] else EXIT_GATE
 
 
 def cmd_polish(args):
@@ -892,6 +1247,85 @@ def cmd_polish(args):
         print("Note: " + result["note"])
     for rejected in result.get("rejected", []):
         print(f"  ! {rejected.get('id')}: {rejected.get('detail')}")
+    return EXIT_OK
+
+
+def cmd_check_notes(args):
+    from .layout_team import audit_finished_note, audit_markdown
+    from .safeio import atomic_write_json, atomic_write_text
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    source_path = db.job(jid).get("source_path")
+    if source_path:
+        s = _effective_for_book(s, source_path)
+    vault = _latest_export(db, jid)
+    if not vault or not vault.is_dir():
+        print("No exported note vault yet. Run `tab export` first.", file=sys.stderr)
+        return EXIT_GATE
+    requested = args.sample or s.data.get("export", {}).get("note_check_sample", 8)
+    note_paths = sorted(p for p in vault.glob("[0-9][0-9][0-9]*.md")
+                        if p.name not in ("00 - Layout report.md",))
+    import random
+    rng = random.Random(jid)
+    sampled = sorted(rng.sample(note_paths, min(requested, len(note_paths))))
+    report = {"job": jid, "vault": str(vault), "sampled": [p.name for p in sampled],
+              "findings": [], "ai_findings": [], "ai_error": None}
+    for path in sampled:
+        text = path.read_text(encoding="utf-8")
+        for finding in audit_markdown(text, assets_dir=vault) + audit_finished_note(text, assets_dir=vault):
+            report["findings"].append({"note": path.name, **finding})
+    manifest_path = vault / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
+    sampled_names = set(report["sampled"])
+    report["findings"].extend(
+        {"note": finding.get("note"), **finding}
+        for finding in (manifest.get("output_checks") or {}).get("findings", [])
+        if finding.get("note") in sampled_names
+    )
+    if s.data.get("export", {}).get("note_second_opinion", False) and sampled:
+        bundle = _role_ai(s, "reviewer_1")
+        if bundle:
+            try:
+                from .providers import parse_json
+                for path in sampled:
+                    text = path.read_text(encoding="utf-8")
+                    prompt = (
+                        "You are a second reviewer inspecting FINISHED translated book notes as the reader sees them. "
+                        "Report only concrete issues: layout damage, duplicated/missing content, likely mistranslation, "
+                        "or suspicious quantities. Do not rewrite. Be cautious and say when uncertain. "
+                        'Return JSON only: {"findings":[{"kind":"layout|duplication|mistranslation|quantity|other",'
+                        '"severity":"low|medium|high","excerpt":"short exact excerpt","explanation":"brief reason"}]}\n\n'
+                        f"NOTE: {path.name}\n\n{text[:12000]}"
+                    )
+                    result = bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
+                    parsed = parse_json(result.text) or {}
+                    for finding in parsed.get("findings", []):
+                        if isinstance(finding, dict):
+                            report["ai_findings"].append({"note": path.name, **finding})
+            except Exception as exc:  # noqa: BLE001 - optional second opinion must not damage the output
+                report["ai_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+    report_path = vault / "00 - Note second opinion.json"
+    atomic_write_json(report_path, report)
+    lines = ["# Finished-note second opinion", "", f"- Job: `{jid}`",
+             f"- Notes sampled: {len(sampled)}", f"- Deterministic findings: {len(report['findings'])}",
+             f"- Reviewer findings: {len(report['ai_findings'])}", ""]
+    for finding in report["findings"]:
+        lines.append(f"- {finding.get('note', '')} {finding.get('rule_id', finding.get('kind', 'check'))}: "
+                     f"{finding.get('detail', finding.get('examples', ''))}")
+    for finding in report["ai_findings"]:
+        lines.append(f"- {finding['note']} {finding.get('kind', 'review')}: "
+                     f"{finding.get('explanation', '')} — {finding.get('excerpt', '')}")
+    if report["ai_error"]:
+        lines += ["", f"Reviewer could not complete: {report['ai_error']}"]
+    if not report["findings"] and not report["ai_findings"]:
+        lines.append("No findings in the sampled notes. This sample is not proof that the whole book is correct.")
+    atomic_write_text(vault / "00 - Note second opinion.md", "\n".join(lines) + "\n")
+    out(args, report, f"Checked {len(sampled)} finished note(s); {len(report['findings'])} deterministic and "
+                      f"{len(report['ai_findings'])} reviewer finding(s). No notes were rewritten.")
     return EXIT_OK
 
 
@@ -927,6 +1361,27 @@ def _role_enricher(s, role: str):
             return bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
 
     return RoutedProvider()
+
+
+def _continuation_reviewers(s):
+    """Return two privacy-approved distinct reviewer callbacks, or an empty list."""
+    from .providers import parse_json
+    bundles = [_role_ai(s, "reviewer_1"), _role_ai(s, "reviewer_2")]
+    if any(bundle is None for bundle in bundles):
+        return []
+    routes = {(bundle["provider_id"], bundle["model"]) for bundle in bundles}
+    if len(routes) < 2:
+        print("! extraction.repair_continuations: reviewer routes must be independent; skipped",
+              file=sys.stderr)
+        return []
+
+    def callback_for(bundle):
+        def review(prompt):
+            result = bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
+            return parse_json(str(getattr(result, "text", result)))
+        return review
+
+    return [callback_for(bundle) for bundle in bundles]
 
 
 def cmd_open(args):
@@ -966,7 +1421,12 @@ def cmd_coverage(args):
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
     doc = load_document(s.workspace / "jobs" / jid / "document.json") or extract(db.job(jid)["source_path"])
-    r = coverage_report(db, jid, doc)
+    import inspect
+    image_review = getattr(s, "data", {}).get("export", {}).get("image_gap_review", True)
+    if "image_gap_review" in inspect.signature(coverage_report).parameters:
+        r = coverage_report(db, jid, doc, image_gap_review=image_review)
+    else:  # compatibility with injected report fakes used by extensions/tests
+        r = coverage_report(db, jid, doc)
     not_measured = False
     if r.get("source_problem"):
         ext_line = (f"Extraction: NOT CHECKED - the original file cannot be read any more ({r['source_problem']}).\n"
@@ -1119,7 +1579,16 @@ def build_parser():
     sp.add_argument("--export", action="store_true", help="export automatically when everything passed")
     sp.add_argument("--redo", action="store_true", help="create a fresh job for this source")
     sp.add_argument("--allow-retranslate", action="store_true", help="confirm mass re-translation")
+    sp.add_argument("--allow-split-risk", action="store_true",
+                    help="after inspecting the reported PDF paragraph pairs, override the split-ratio gate")
     sp.set_defaults(fn=cmd_start)
+    sp = sub.add_parser("upgrade", help="re-read a changed job and reuse unchanged translations")
+    sp.add_argument("job", nargs="?", help="job id or title")
+    sp.add_argument("--yes", action="store_true", help="confirm any newly queued translation work")
+    sp.add_argument("--allow-retranslate", action="store_true",
+                    help="approve an upgrade when many old source blocks changed")
+    sp.add_argument("--limit", type=_positive_int, help="only process the first N upgraded chunks")
+    sp.set_defaults(fn=cmd_upgrade)
     sub.add_parser("status", help="progress, cost and next step").set_defaults(fn=cmd_status)
     for name, fn, h in (("pause", cmd_pause, "pause after current tasks"),
                         ("cancel", cmd_cancel, "cancel a job (keeps everything done)"),
@@ -1136,6 +1605,13 @@ def build_parser():
     sp.add_argument("job", nargs="?")
     sp.add_argument("--sample", type=int, default=30)
     sp.set_defaults(fn=cmd_audit)
+    sp = sub.add_parser("audit-book", help="whole-book completion gate: source coverage, notes, figures and assets")
+    sp.add_argument("job", nargs="?")
+    sp.set_defaults(fn=cmd_audit_book)
+    sp = sub.add_parser("check-notes", help="sample finished notes for layout, duplication, mistranslation and quantities")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--sample", type=_positive_int, help="number of chapter notes to inspect")
+    sp.set_defaults(fn=cmd_check_notes)
     sp = sub.add_parser("polish", help="polish a sample of translated paragraphs (safe changes only)")
     sp.add_argument("job", nargs="?")
     sp.add_argument("--sample", type=_positive_int, default=60, help="number of paragraphs to sample")

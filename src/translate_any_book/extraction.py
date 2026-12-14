@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF (the `fitz` module name is deprecated)
 
+EXTRACTOR_VERSION = "1"
+
 # --------------------------------------------------------------------------- #
 # Data model
 # --------------------------------------------------------------------------- #
@@ -46,6 +48,7 @@ class Document:
     table_repairs: dict[str, list[list[str]]] | None = None
     table_repair_reports: list[dict] | None = None
     table_repair_suspects: list[str] | None = None
+    extractor_version: str = EXTRACTOR_VERSION
 
 
 # --------------------------------------------------------------------------- #

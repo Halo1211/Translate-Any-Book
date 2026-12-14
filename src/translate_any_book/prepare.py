@@ -38,9 +38,9 @@ def pending_ocr_pages(doc: Document) -> list[int]:
 
 
 def ocr_ready(ex: dict | None) -> bool:
-    """True when extraction.ocr is switched on AND a vision model is named."""
+    """True when OCR is enabled; non-Ollama engines do not need a model name."""
     cfg = (ex or {}).get("ocr") or {}
-    return bool(cfg.get("enabled")) and bool(cfg.get("model"))
+    return bool(cfg.get("enabled"))
 
 
 def read_scanned_pages(doc: Document, path: str | Path, ex: dict | None = None,
@@ -48,16 +48,28 @@ def read_scanned_pages(doc: Document, path: str | Path, ex: dict | None = None,
     """The deferred OCR step. ONLY call this after the user confirmed (a vision model reads the pages).
 
     A bad endpoint or an unreadable page only warns: the text already extracted is never lost."""
-    cfg = ((ex or {}).get("ocr") or {})
+    ex = ex or {}
+    cfg = dict(ex.get("ocr") or {})
     wanted = sorted({int(p) for p in (pages or [])})
-    if not wanted or not cfg.get("enabled") or not cfg.get("model"):
+    if not wanted or not cfg.get("enabled"):
         return doc
-    from .ocr import apply_ocr, ocr_pages
+    from .ocr import apply_ocr
     try:
-        res = ocr_pages(path, wanted, endpoint=cfg.get("endpoint", "http://127.0.0.1:11434"),
-                        model=cfg["model"], dpi=int(cfg.get("dpi", 200)))
-    except (ValueError, OSError) as e:
+        from .ocr_engines import quality_check, run_ocr
+        cfg["layout_detector"] = ex.get("layout_detector") or {}
+        res, report = run_ocr(path, wanted, cfg)
+        if report.get("engine") and res:
+            if report.get("model") and not cfg.get("model"):
+                cfg["model"] = report["model"]
+            res = quality_check(path, wanted, res, report["engine"], cfg)
+        doc.warnings.append(
+            f"OCR engine: {report.get('engine') or 'none'} ({report.get('reason') or 'not available'})"
+        )
+        doc.warnings.extend(f"OCR: {warning}" for warning in report.get("warnings") or [])
+    except Exception as e:
         doc.warnings.append(f"OCR was not run: {e}")
+        return doc
+    if not res:
         return doc
     return apply_ocr(doc, res)
 
@@ -112,6 +124,12 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
                         "detail": "Kept the original table text because the proposed grid would lose a word.",
                     })
     return doc
+
+
+def repair_continuations(doc: Document, reviewers, cache_path: str | Path, selected_chapters=None) -> dict:
+    """Run the opt-in two-reviewer source continuation repair after user confirmation."""
+    from .continuation import review_document
+    return review_document(doc, reviewers, cache_path, selected_chapters)
 
 
 def save_document(doc: Document, path: Path) -> None:

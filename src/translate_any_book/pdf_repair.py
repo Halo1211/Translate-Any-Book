@@ -76,6 +76,17 @@ def split_ratio(doc: Document) -> float:
     return n / max(tot, 1)
 
 
+def split_candidates(doc: Document) -> list[dict]:
+    """Return the adjacent PDF paragraph pairs that contribute to ``split_ratio``."""
+    unresolved = _unresolved_pages(doc)
+    findings = []
+    for left, right in zip(doc.blocks, doc.blocks[1:]):
+        if (left.kind == right.kind == "paragraph" and _adjacent(left, right, unresolved)
+                and not _ends_sentence(left.text) and _starts_lowercase(right.text)):
+            findings.append({"left": left.id, "right": right.id, "page": left.page or right.page})
+    return findings
+
+
 def _content_chars(blocks: list[Block]) -> int:
     """Number of characters that are not whitespace."""
     return sum(len(re.sub(r"\s", "", b.text)) for b in blocks)

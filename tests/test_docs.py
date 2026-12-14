@@ -36,7 +36,7 @@ def test_every_tab_command_and_option_in_the_docs_exists(doc):
     problems = []
     for line in _code_spans(doc.read_text(encoding="utf-8")):
         line = line.split("#", 1)[0]
-        for m in re.finditer(r"(?:^|\s|\.\\|\./)tab(?:\.cmd)?\s+((?:--?[\w-]+(?:\s+\S+)?\s+)*)([a-z]+)\b([^|;&]*)", line):
+        for m in re.finditer(r"(?:^|\s|\.\\|\./)tab(?:\.cmd)?\s+((?:--?[\w-]+(?:\s+\S+)?\s+)*)([a-z][a-z-]*)\b([^|;&]*)", line):
             cmd, rest = m.group(2), m.group(3)
             if cmd not in subs:
                 problems.append(f"unknown command: tab {cmd}")
