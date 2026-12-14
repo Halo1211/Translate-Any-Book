@@ -190,6 +190,107 @@ def map_symbol_text(font: str, text: str) -> tuple[str, list[str]]:
     return "".join(out), unknown
 
 
+_PRIVATE_GLYPH = re.compile(r"[\ue000-\uf8ff]")
+_GLYPH_OPTIONS = ("fi", "fl", "ff", "ffi", "ffl", "Th", "l")
+
+
+def repair_pdf_glyphs(doc: Document, source_path, approved_words=()) -> tuple[Document, list[str]]:
+    """Conservatively recover private-use and dropped ligature glyphs.
+
+    A private-use character is changed only when the source page contains that
+    glyph and exactly one candidate word is attested elsewhere in this book or
+    explicitly approved by the user. Missing-character reconstruction requires
+    an exact match to the explicit vocabulary. Every edit is returned as a
+    report line; unresolved text is untouched.
+    """
+    source = Path(source_path) if source_path else None
+    page_glyphs: dict[int, set[str]] = defaultdict(set)
+    if source and source.suffix.lower() == ".pdf" and source.exists():
+        try:
+            with pymupdf.open(str(source)) as pdf:
+                for page_no, page in enumerate(pdf, 1):
+                    for block in page.get_text("dict").get("blocks", []):
+                        if block.get("type") != 0:
+                            continue
+                        for line in block.get("lines", []):
+                            for span in line.get("spans", []):
+                                page_glyphs[page_no].update(
+                                    ch for ch in str(span.get("text") or "")
+                                    if _PRIVATE_GLYPH.fullmatch(ch) or ch == "\ufeff"
+                                )
+        except Exception as exc:  # noqa: BLE001 - text is retained if font evidence is unavailable
+            return doc, [f"PDF glyph repair not applied: source font evidence unavailable ({type(exc).__name__})"]
+
+    approved = {str(word).strip().lower() for word in approved_words if str(word).strip()}
+    vocabulary: Counter = Counter(
+        word.lower()
+        for block in doc.blocks
+        for word in re.findall(r"[A-Za-z]{3,}", block.text)
+        if not _PRIVATE_GLYPH.search(word) and "\ufeff" not in word
+    )
+    trusted = approved | {word for word, count in vocabulary.items() if count >= 2}
+    out: list[Block] = []
+    reports: list[str] = []
+
+    for block in doc.blocks:
+        text = block.text
+        original = text
+
+        def repair_private(match):
+            char = match.group(0)
+            if block.page is None or char not in page_glyphs.get(int(block.page), set()):
+                return char
+            word_match = next(
+                (word for word in re.finditer(r"[A-Za-z\ue000-\uf8ff\ufeff]+", text)
+                 if word.start() <= match.start() < word.end()),
+                None,
+            )
+            if not word_match:
+                return char
+            damaged = word_match.group(0)
+            choices = set()
+            options = ("s",) if char == "\ufeff" else _GLYPH_OPTIONS
+            for replacement in options:
+                candidate = damaged.replace(char, replacement).lower()
+                if candidate in trusted:
+                    choices.add(replacement)
+            if len(choices) == 1:
+                return next(iter(choices))
+            return char
+
+        text = re.sub(r"[\ue000-\uf8ff]|\ufeff", repair_private, text)
+
+        # A dropped fi/fl/ff glyph often leaves two adjacent fragments. Only a
+        # word the user explicitly approved can authorize this inference.
+        if approved:
+            def rejoin(match):
+                left, right = match.group(1), match.group(2)
+                if len(left) + len(right) < 7:
+                    return match.group(0)
+                candidates = [
+                    word for word in approved
+                    if word.startswith(left.lower()) and word.endswith(right.lower())
+                    and len(word) - len(left) - len(right) in (1, 2, 3)
+                ]
+                if len(candidates) != 1:
+                    return match.group(0)
+                word = candidates[0]
+                reports.append(
+                    f"glyph repair: {block.id} page {block.page}: joined fragments using approved word {word!r}"
+                )
+                return word
+            text = re.sub(r"\b([A-Za-z]{2,})\s+([A-Za-z]{3,})\b", rejoin, text)
+
+        if text != original:
+            reports.append(
+                f"glyph repair: {block.id} page {block.page}: substituted damaged glyph(s)"
+            )
+            out.append(replace(block, text=text))
+        else:
+            out.append(block)
+    return _with_blocks(doc, out), reports
+
+
 # --------------------------------------------------------------------------- #
 # PDF geometry
 # --------------------------------------------------------------------------- #

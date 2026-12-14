@@ -45,19 +45,32 @@ DEFAULTS: dict = {
     },
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
                    "repair_pdf_reading_order": True, "repair_text": True,
+                   "follow_epub_links": True, "preserve_superscripts": True,
+                   "repair_pdf_chapters": True, "repair_pdf_glyphs": True,
+                   "repair_pdf_table_symbols": True, "glyph_vocabulary": [],
+                   "repair_continuations": False,
                    "repair_tables": True, "review_tables_with_ai": True,
+                   "incremental_upgrade": True, "split_ratio_gate": True,
                    "layout_detector": {"enabled": False, "python": None, "device": "auto", "conf": 0.25},
                    "ocr": {"enabled": False, "engine": "auto", "endpoint": "http://127.0.0.1:11434",
                            "model": None, "dpi": 200, "figure_text": False}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
-               "layout_fix": True, "highlight": True, "summary": False, "polish_all": False,
-               "visual_check": False, "render_colspan": True},
+               "layout_fix": True, "highlight": True, "audit_emphasis": True, "figure_audit": True,
+               "typography": True, "summary": False, "polish_all": False,
+               "visual_check": False, "render_colspan": True,
+               "caption_alignment": True, "preserve_user_edits": True,
+               "audit_book_gate": True, "image_gap_review": True, "output_checks": True,
+               "finished_note_audit": True, "crop_recheck": True, "note_second_opinion": False,
+               "note_check_sample": 8},
     "providers": {},                   # id -> {kind, enabled, ...}
     "roles": {r: {"route": None, "fallbacks": []} for r in AI_ROLES},
     "orchestration": {"max_workers": None, "timeout_seconds": 600, "retry_limit": 2,
-                      "max_repair_iterations": 2, "lease_seconds": 900},
+                      "max_repair_iterations": 2, "lease_seconds": 900, "retry_window_seconds": 0},
+    "corpus": {"enabled": False, "max_workers": 1, "reference_patterns": [], "auto_merge": True},
+    "merge": {"semantic_enabled": False},
     "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all",
-                "audit_repair_enabled": False, "audit_repair_max": 5, "polish_all_enabled": False},
+                "audit_repair_enabled": False, "audit_repair_max": 5, "polish_all_enabled": False,
+                "book_repair_pass": True},
     "budget": {"max_ai_calls_per_book": None, "max_usd_per_book": None, "confirm_before_start": True},
     "privacy": {"cloud_document_transfer": False, "telemetry": False},
 }
@@ -161,19 +174,61 @@ def _type_problems(d: dict) -> list[str]:
     v = sec("quality").get("reviewers")
     if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v not in (1, 2)):
         errs.append(f"quality.reviewers must be 1 or 2, or null to use the profile (got {v!r})")
+    v = sec("quality").get("book_repair_pass")
+    if v is not None and not isinstance(v, bool):
+        errs.append("quality.book_repair_pass must be true or false")
     for key, low in (("timeout_seconds", 10), ("lease_seconds", 60), ("max_repair_iterations", 0)):
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
             errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
-    for key in ("repair_tables", "review_tables_with_ai"):
+    retry_window = sec("orchestration").get("retry_window_seconds", 0)
+    if not isinstance(retry_window, int) or isinstance(retry_window, bool) or not 0 <= retry_window <= 10800:
+        errs.append("orchestration.retry_window_seconds must be a whole number from 0 to 10800")
+    corpus = sec("corpus")
+    for key in ("enabled", "auto_merge"):
+        v = corpus.get(key)
+        if v is not None and not isinstance(v, bool):
+            errs.append(f"corpus.{key} must be true or false")
+    workers = corpus.get("max_workers")
+    if workers is not None and (not isinstance(workers, int) or isinstance(workers, bool) or not 1 <= workers <= 8):
+        errs.append("corpus.max_workers must be a whole number from 1 to 8")
+    patterns = corpus.get("reference_patterns")
+    if patterns is not None and (not isinstance(patterns, list) or any(not isinstance(p, str) for p in patterns)):
+        errs.append("corpus.reference_patterns must be a list of regular-expression strings")
+    elif patterns:
+        import re
+        for pattern in patterns:
+            try:
+                re.compile(pattern, re.I)
+            except re.error as exc:
+                errs.append(f"corpus.reference_patterns has invalid expression {pattern!r}: {exc}")
+    semantic = sec("merge").get("semantic_enabled")
+    if semantic is not None and not isinstance(semantic, bool):
+        errs.append("merge.semantic_enabled must be true or false")
+    for key in ("repair_tables", "review_tables_with_ai", "follow_epub_links",
+                "preserve_superscripts", "repair_pdf_chapters", "repair_pdf_glyphs",
+                "repair_pdf_table_symbols", "repair_text", "repair_pdf_reading_order",
+                "strip_watermarks", "repair_continuations", "incremental_upgrade",
+                "split_ratio_gate"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"extraction.{key} must be true or false (got {v!r})")
-    for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "polish_all",
-                "visual_check", "render_colspan"):
+    vocabulary = sec("extraction").get("glyph_vocabulary")
+    if vocabulary is not None and (
+        not isinstance(vocabulary, list)
+        or any(not isinstance(word, str) or not word.strip() for word in vocabulary)
+    ):
+        errs.append("extraction.glyph_vocabulary must be a list of non-empty words")
+    for key in ("bilingual", "figures", "layout_fix", "highlight", "audit_emphasis", "figure_audit",
+                "typography", "summary", "polish_all", "visual_check", "render_colspan",
+                "caption_alignment", "preserve_user_edits", "audit_book_gate", "image_gap_review",
+                "output_checks", "finished_note_audit", "crop_recheck", "note_second_opinion"):
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"export.{key} must be true or false (got {v!r})")
+    v = sec("export").get("note_check_sample")
+    if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
+        errs.append("export.note_check_sample must be a whole number of at least 1")
     for key in ("audit_repair_enabled", "polish_all_enabled"):
         v = sec("quality").get(key)
         if v is not None and not isinstance(v, bool):

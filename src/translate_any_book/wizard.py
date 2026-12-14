@@ -253,9 +253,13 @@ def _print_ocr_offer(*, ollama_present: bool = False) -> None:
     if os.name == "nt":
         print("    python -m venv .venv-ocr")
         print("    .\\.venv-ocr\\Scripts\\python.exe -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
+        print("    .\\.venv-ocr\\Scripts\\mineru-models-download.exe --tier standard")
     else:
         print("    python -m venv .venv-ocr")
         print("    ./.venv-ocr/bin/python -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
+        print("    ./.venv-ocr/bin/mineru-models-download --tier standard")
+    print("  MinerU models are local; download the standard tier before OCR.")
+    print("  TAB runs `mineru telemetry disable` before using MinerU (you can also run it yourself).")
     print("  Optional Ollama vision model:")
     print("    ollama pull hf.co/sabafallah/DeepSeek-OCR-2-GGUF:Q4_K_M")
     print("  Then enable OCR with: tab config set extraction.ocr.enabled true")

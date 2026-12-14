@@ -26,7 +26,7 @@ Status: ✅ covered (equal or better) · 🟡 partial · ❌ missing → task ·
 | rejoin.py, pulih_rejoin.py | OCR-layer (raster page) PDFs; restore wrongly dropped headers | text_repair.py | ✅ |
 | pulih_kalimat.py | recover missing source sentences by PDF position | text_repair.py | ✅ |
 | lists.py, butir_level.py | picture bullets merged into one paragraph; nested bullet levels | text_repair.py | ✅ |
-| boxsplit.py, boxbutir.py, epub_box.py | boxes: body text swallowed, drawn-circle bullets, EPUB boxes flattened | text_repair.py → `> [!note]` callouts (predecessor book: 338 box blocks) | ✅ |
+| boxsplit.py, boxbutir.py, epub_box.py | boxes: body text swallowed, drawn-circle bullets, EPUB boxes flattened | `text_repair.py` + EPUB markup extraction → level-0 title/level-1 member blocks; visible HTML/EPUB/PDF, bordered/shaded Word and TXT, Markdown/Obsidian callouts; LAY011 + source-vs-note count in layout/coverage reports | ✅ |
 | label_body.py | body text misread as figure labels | text_repair.py | ✅ |
 | pdffix.py | symbol fonts read as letters | text_repair.map_symbol_text | ✅ |
 | textfix.py | local text team (glued words, stray lines) | text_repair.py (ungluing only with evidence from the same book; shape-only split corrupted "within") | ✅ safer |

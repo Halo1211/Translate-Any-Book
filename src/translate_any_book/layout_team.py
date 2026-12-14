@@ -2,9 +2,8 @@
 
 Three layers, all deterministic unless a provider is explicitly supplied:
 
-1. ``audit_markdown`` - ID'd structural checks (LAY001..LAY010).
-2. ``fix_markdown`` - safe automatic fixes; the word multiset of the note is
-   asserted to stay identical (a glued duplicate heading may lose its repeat once).
+1. ``audit_markdown`` - ID'd structural checks (LAY001..LAY011).
+2. ``fix_markdown`` - safe automatic fixes; no existing word may be removed.
 3. ``ai_fix`` - optional AI structure fixer with the legacy word guard; accepted
    answers are cached by the sha256 of the chunk.
 
@@ -28,7 +27,7 @@ from pathlib import Path
 from .providers import parse_json
 
 RULE_IDS = ("LAY001", "LAY002", "LAY003", "LAY004", "LAY005",
-            "LAY006", "LAY007", "LAY008", "LAY009", "LAY010")
+            "LAY006", "LAY007", "LAY008", "LAY009", "LAY010", "LAY011")
 
 REPORT_NOTE = "00 - Layout report.md"
 BACKUP_DIR = ".layout-backup"
@@ -42,6 +41,8 @@ _TABLE_ROW = re.compile(r"^\s*\|")
 _CODE_ACCIDENT = re.compile(r"^(?:\t| {4,})\S")
 _CAPTION = re.compile(r"^\*(?!\*)[^*].*\*\s*$")
 _DUP_PREFIX = re.compile(r"^(\w[\w'’.-]*(?:\s+\w[\w'’.-]*){1,5})\s+\1(?=\W|$)", re.IGNORECASE)
+_CALLOUT = re.compile(r"^[ \t]*>[ \t]*\[!([^\]]+)\][ \t]*(.*?)[ \t]*$")
+_SOURCE_MARKER = re.compile(r"^\s*<!--\s*src:", re.I)
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".pdf"}
 
 
@@ -91,6 +92,15 @@ def _next_nonblank(lines: list[str], index: int) -> int | None:
     while j < len(lines) and not lines[j].strip():
         j += 1
     return j if j < len(lines) else None
+
+
+def _note_callout_count(text: str) -> int:
+    count = 0
+    for line in text.splitlines():
+        match = _CALLOUT.match(line)
+        if match and match.group(1).strip().lower() == "note":
+            count += 1
+    return count
 
 
 def _starts_with_words(text: str, phrase: str) -> bool:
@@ -191,7 +201,7 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
             if skip[i]:
                 continue
             for match in _EMBED.finditer(line):
-                target = match.group(1).split("|")[0].strip()
+                target = match.group(1).split("|")[0].strip().rstrip("\\")
                 if not target or target.startswith(("http://", "https://")):
                     continue
                 if Path(target).suffix.lower() not in _IMAGE_SUFFIXES:
@@ -252,8 +262,207 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
         if not skip[i] and _LIST.match(line) and len(line) > 600:
             add("LAY010", i, f"very long list line ({len(line)} chars)")
 
+    # LAY011 - a box callout has no title, or the source marker/member immediately
+    # after its title escaped the blockquote. Keep this deliberately local so
+    # ordinary prose and intentional blockquotes are not reclassified.
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _CALLOUT.match(line)
+        if not match:
+            continue
+        if not match.group(2).strip():
+            add("LAY011", i, "box broken: empty callout title")
+        j = i + 1
+        if j >= len(lines) or skip[j] or not lines[j].strip():
+            continue
+        following = lines[j]
+        if _SOURCE_MARKER.match(following) or (
+            not following.lstrip().startswith((">", "#", "|", "```", "~~~", "<"))
+            and not _LIST.match(following)
+        ):
+            add("LAY011", j, "box broken: callout member line outside its callout")
+
     findings.sort(key=lambda f: (f["line"], f["rule_id"]))
     return findings
+
+
+def audit_finished_note(md: str, assets_dir: str | Path | None = None) -> list[dict]:
+    """Additional deterministic checks for the reader-facing final note; report-only."""
+    lines = md.splitlines()
+    skip = _skip_mask(lines)
+    findings: list[dict] = []
+
+    def add(rule, line, detail):
+        findings.append({"rule_id": rule, "line": max(1, line), "detail": detail})
+
+    visible = [line for i, line in enumerate(lines) if not skip[i] and
+               line.strip() and not line.strip().startswith("<!--")]
+    if not any(not _HEADING.match(line) and not _EMBED.match(line.strip()) for line in visible):
+        add("FIN001", 1, "note has no readable body content")
+
+    in_code = False
+    header_hits: dict[str, list[int]] = {}
+    heading_run = image_run = 0
+    appendix = False
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_code = not in_code
+            continue
+        if in_code or skip[i]:
+            continue
+        if any((ord(ch) < 32 and ch not in "\t") or ch in "\ufeff\u200b\u200e\u200f\u202a\u202b\u202c"
+               "\u202d\u202e\u2066\u2067\u2068\u2069" for ch in line):
+            add("FIN002", i + 1, "hidden control or zero-width character")
+        if re.search(r'(?:"translations"\s*:|"issues"\s*:|\{\s*"id"\s*:)', line):
+            add("FIN003", i + 1, "possible JSON/provider output remnant")
+        heading = _HEADING.match(line)
+        if heading:
+            heading_run += 1
+            if heading_run == 4:
+                add("FIN004", i + 1, "four or more consecutive headings")
+            appendix = bool(re.search(r"\bappendix|appendices|lampiran\b", heading.group(2), re.I))
+        elif stripped:
+            heading_run = 0
+        if _EMBED.match(stripped):
+            image_run += 1
+            if image_run == 8 and not appendix:
+                add("FIN005", i + 1, "eight or more consecutive images outside an appendix")
+        elif stripped:
+            image_run = 0
+        norm = re.sub(r"\s+", " ", stripped).casefold()
+        if len(norm) >= 12 and len(norm) <= 180:
+            header_hits.setdefault(norm, []).append(i + 1)
+
+    for text, hits in header_hits.items():
+        if len(hits) >= 3:
+            add("FIN006", hits[2], f"repeated running-header text appears {len(hits)} times: {text[:100]}")
+
+    # Check Markdown links and Obsidian note links without following external URLs.
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        targets = re.findall(r"(?<!!)\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)", line)
+        for target in targets:
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
+                continue
+            if assets_dir is not None and not (Path(assets_dir) / target).exists():
+                add("FIN007", i + 1, f"broken local link: {target}")
+        for target in re.findall(r"(?<!!)\[\[([^\]]+)\]\]", line):
+            note_target = target.split("|", 1)[0].split("#", 1)[0].strip()
+            if note_target and assets_dir is not None:
+                base = Path(assets_dir)
+                if not any((base / (note_target + suffix)).exists()
+                           for suffix in ("", ".md", ".png", ".jpg", ".jpeg", ".webp", ".svg")):
+                    add("FIN007", i + 1, f"broken Obsidian link: {note_target}")
+
+    plain = re.sub(r"```.*?```|~~~.*?~~~", "", md, flags=re.S)
+    balance = 0
+    for char in plain:
+        if char == "(":
+            balance += 1
+        elif char == ")":
+            balance -= 1
+            if balance < 0:
+                break
+    if balance:
+        add("FIN008", len(lines), f"unbalanced parentheses (net {balance:+d})")
+    elif plain.count(")") > plain.count("("):
+        add("FIN008", len(lines), "unbalanced parentheses (extra closing parenthesis)")
+    return sorted(findings, key=lambda f: (f["line"], f["rule_id"]))
+
+
+def _restore_dropped_embeds(original: str, updated: str) -> str:
+    """Layout cleanup may identify duplicates, but the export must preserve every original embed."""
+    old = Counter(m.group(0) for m in _EMBED.finditer(original))
+    new = Counter(m.group(0) for m in _EMBED.finditer(updated))
+    missing = []
+    for embed, count in (old - new).items():
+        missing.extend([embed] * count)
+    if missing:
+        updated = updated.rstrip() + "\n\n" + "\n".join(missing) + "\n"
+    return updated
+
+
+def audit_export_assets(vault_dir: str | Path, inventory: list[dict] | None = None) -> dict:
+    """Recheck the installed-note view of assets without removing or rewriting any picture."""
+    vault = Path(vault_dir)
+    findings = []
+    notes = sorted(p for p in vault.rglob("*.md") if p.name not in
+                   {REPORT_NOTE, "00 - Asset audit.md", "00 - Visual check.md"})
+    embedded: dict[str, list[tuple[Path, int]]] = {}
+    for note in notes:
+        for line_no, line in enumerate(note.read_text(encoding="utf-8").splitlines(), 1):
+            for match in _EMBED.finditer(line):
+                target = match.group(1).split("|")[0].strip().rstrip("\\")
+                embedded.setdefault(target, []).append((note, line_no))
+                if target and Path(target).suffix.lower() in _IMAGE_SUFFIXES and not (vault / target).is_file():
+                    findings.append({"rule_id": "ASSET001", "asset": target, "note": note.name,
+                                     "line": line_no, "detail": "embedded image file is missing"})
+
+    inventory = inventory or []
+    for asset in inventory:
+        filename = str(asset.get("file") or "")
+        target = f"assets/{filename}" if filename else ""
+        if filename and not (vault / target).is_file():
+            findings.append({"rule_id": "ASSET002", "asset_id": asset.get("id"), "asset": target,
+                             "detail": "manifest asset file is missing"})
+        elif target and target not in embedded:
+            findings.append({"rule_id": "ASSET003", "asset_id": asset.get("id"), "asset": target,
+                             "detail": "asset is retained in the vault but is not embedded in a note"})
+        elif target and asset.get("caption_block_id"):
+            note, line_no = embedded[target][0]
+            lines = note.read_text(encoding="utf-8").splitlines()
+            next_line = next((lines[i].strip() for i in range(line_no, len(lines)) if lines[i].strip()), "")
+            if not (next_line.startswith("*") or next_line.startswith("- ")):
+                findings.append({"rule_id": "ASSET004", "asset_id": asset.get("id"), "asset": target,
+                                 "note": note.name, "line": line_no,
+                                 "detail": "caption is not adjacent to the final embedded crop"})
+            if not f"<!-- src:{asset.get('caption_block_id')}" in note.read_text(encoding="utf-8"):
+                findings.append({"rule_id": "ASSET006", "asset_id": asset.get("id"), "asset": target,
+                                 "detail": "caption block marker is absent from the exported notes"})
+
+    # A previous crop revision may be retained by design. Flag, never delete, copies no note currently embeds.
+    for path in (vault / "assets").glob("*-fix.*"):
+        rel = path.relative_to(vault).as_posix()
+        if rel not in embedded:
+            findings.append({"rule_id": "ASSET005", "asset": rel,
+                             "detail": "stale/unplaced recut copy retained for review"})
+    # Compare the actual placed files, not just the pre-export crop manifest. Suspected overlaps are report-only.
+    placed = [a for a in inventory if f"assets/{a.get('file')}" in embedded and a.get("file")]
+    try:
+        import pymupdf
+        from .crop_team import same_picture
+        for i, a in enumerate(placed):
+            pa = vault / "assets" / str(a["file"])
+            if not pa.is_file():
+                continue
+            for b in placed[i + 1:]:
+                pb = vault / "assets" / str(b["file"])
+                if not pb.is_file():
+                    continue
+                try:
+                    if same_picture(pa, pb):
+                        findings.append({"rule_id": "ASSET007", "asset_id": b.get("id"),
+                                         "asset": b.get("file"),
+                                         "detail": f"same/near-identical placed crop as {a.get('id')}"})
+                except Exception:
+                    continue
+                if int(a.get("page") or 0) != int(b.get("page") or 0) or not a.get("bbox") or not b.get("bbox"):
+                    continue
+                ra, rb = pymupdf.Rect(a["bbox"]), pymupdf.Rect(b["bbox"])
+                smaller = min(ra.get_area(), rb.get_area())
+                if smaller > 0 and (ra & rb).get_area() >= 0.75 * smaller:
+                    findings.append({"rule_id": "ASSET008", "asset_id": b.get("id"),
+                                     "asset": b.get("file"),
+                                     "detail": f"placed crop substantially overlaps {a.get('id')} on the source page"})
+    except ImportError:
+        findings.append({"rule_id": "ASSET009", "asset": "assets/",
+                         "detail": "image comparison dependency unavailable; duplicate recheck was skipped"})
+    return {"checked_notes": len(notes), "checked_assets": len(inventory),
+            "embedded_files": len(embedded), "findings": findings,
+            "unresolved": len(findings)}
 
 
 # ---------------------------------------------------------------------------------------------- fixes
@@ -360,26 +569,55 @@ def _fix_lay007(md: str) -> tuple[str, Counter]:
     return "\n".join(out), Counter()
 
 
+def _fix_lay011(md: str) -> tuple[str, Counter]:
+    """Repair empty callout labels and pull an immediately escaped member back inside.
+
+    The only added word is the visible fallback title ``Note``. No existing word
+    is removed or rewritten; adding a quote marker is purely structural.
+    """
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _CALLOUT.match(line)
+        if not match:
+            continue
+        if not match.group(2).strip():
+            lines[i] = line.rstrip() + " Note"
+        j = i + 1
+        if j >= len(lines) or skip[j] or not lines[j].strip():
+            continue
+        following = lines[j]
+        if _SOURCE_MARKER.match(following) or (
+            not following.lstrip().startswith((">", "#", "|", "```", "~~~", "<"))
+            and not _LIST.match(following)
+        ):
+            lines[j] = "> " + following.lstrip()
+    return "\n".join(lines), Counter()
+
+
 _FIXERS = {
     "LAY001": _fix_lay001,
     "LAY002": _fix_lay002,
     "LAY003": _fix_lay003,
     "LAY004": _fix_lay004,
     "LAY007": _fix_lay007,
+    "LAY011": _fix_lay011,
 }
 # LAY003 (repeated words) is report-only: layout may change how text looks, never delete words.
-_FIX_ORDER = ("LAY001", "LAY002", "LAY004", "LAY007")
+_FIX_ORDER = ("LAY001", "LAY002", "LAY004", "LAY007", "LAY011")
 
 
 def fix_markdown(md: str) -> tuple[str, list[str]]:
-    """Apply the safe fixes (LAY001/002/003/004/007).
+    """Apply safe deterministic layout fixes without deleting any existing words.
 
-    Returns ``(fixed_md, applied_rule_ids)``. The word multiset is asserted to
-    stay identical; LAY003 is the only rule allowed to lose words, and only the
-    once-repeated heading words it removed.
+    Returns ``(fixed_md, applied_rule_ids)``. LAY011 may add the fallback callout
+    title ``Note`` when the original title is empty; all original words must stay.
     """
     before = _words(md)
     removed: Counter = Counter()
+    allowed_added: Counter = Counter()
     applied: list[str] = []
     text = md
     for rule_id in _FIX_ORDER:
@@ -387,12 +625,14 @@ def fix_markdown(md: str) -> tuple[str, list[str]]:
         if new != text:
             applied.append(rule_id)
             removed.update(lost)
+            if rule_id == "LAY011":
+                allowed_added.update(_words(new) - _words(text))
         text = new
     after = _words(text)
-    extra = after - before
     lost = before - after
-    assert not extra, f"layout fix added words: {dict(extra)}"
+    extra = after - before
     assert not lost and not removed, f"layout fix removed words: {dict(lost or removed)}"
+    assert not (extra - allowed_added), f"layout fix added unexpected words: {dict(extra - allowed_added)}"
     return text, applied
 
 
@@ -545,6 +785,20 @@ def _render_report(report: dict) -> str:
              f"- Notes changed: {totals['changed']}",
              f"- AI chunks sent: {totals['ai_chunks']}",
              f"- Remaining findings: {totals['remaining']}", ""]
+    box_count = report.get("box_count") or {}
+    lines += ["## Box count", ""]
+    if not box_count.get("measured"):
+        lines += ["- Source box count: not available; box coverage was not measured.", ""]
+    else:
+        lines.append(f"- Boxes in source: {box_count['source']}")
+        lines.append(f"- Boxes in notes: {box_count['notes']}")
+        if box_count.get("missing"):
+            lines.append(f"- Missing boxes: {box_count['missing']} (reported; not silently omitted)")
+        if box_count.get("extra"):
+            lines.append(f"- Extra callout boxes in notes: {box_count['extra']}")
+        if not box_count.get("missing") and not box_count.get("extra"):
+            lines.append("- Box counts match.")
+        lines.append("")
     for entry in report["notes"]:
         lines += [f"## {entry['note']}", ""]
         if entry["fixed"]:
@@ -560,14 +814,16 @@ def _render_report(report: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20, fix: bool = True,
-                    extra_audit=None) -> dict:
+def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20,
+                    source_box_count: int | None = None, fix: bool = True,
+                    extra_audit=None, finished_audit: bool = True) -> dict:
     """Audit an exported Obsidian vault, fix notes in place and write the layout report.
 
     Deterministic fixes run when ``fix`` is true (atomic writes, the original note is copied to
     ``<vault>/.layout-backup/``). When ``ai`` is given (a provider, a callable
     chunk->chunk, or ``{"provider", "model", "timeout"}``), remaining flagged
-    chunks are offered to it, at most ``max_ai_chunks`` requests.
+    chunks are offered to it, at most ``max_ai_chunks`` requests. When supplied,
+    ``source_box_count`` is compared with Obsidian note callouts and reported.
     """
     vault = Path(vault_dir)
     if not vault.is_dir():
@@ -596,7 +852,11 @@ def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20, 
         if fix and fixer is not None and ai_left > 0:
             text, ai_sent = _ai_fix_text(text, fixer, ai_left)
             ai_left -= ai_sent
+        # A duplicate embed is suspicious but is still book material: restore it visibly and report it.
+        text = _restore_dropped_embeds(original, text)
         remaining = audit_markdown(text, assets_dir=vault)
+        if finished_audit:
+            remaining.extend(audit_finished_note(text, assets_dir=vault))
         if extra_audit is not None:
             try:
                 remaining.extend(extra_audit(text, rel) or [])
@@ -620,7 +880,26 @@ def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20, 
 
     report = {"vault": str(vault),
               "notes": entries,
+              "box_count": {
+                  "measured": source_box_count is not None,
+                  "source": int(source_box_count) if source_box_count is not None else None,
+                  "notes": sum(
+                      _note_callout_count((vault / Path(entry["note"])).read_text(
+                          encoding="utf-8", errors="replace"
+                      )) for entry in entries
+                      if entry["note"].lower().endswith(".md")
+                      and "formats/" not in entry["note"].replace("\\", "/").lower()
+                  ),
+                  "missing": 0,
+                  "extra": 0,
+              },
               "totals": {"notes": len(entries), "changed": totals["changed"],
-                         "remaining": totals["remaining"], "ai_chunks": totals["ai_chunks"]}}
+                          "remaining": totals["remaining"], "ai_chunks": totals["ai_chunks"]}}
+    if report["box_count"]["measured"]:
+        delta = report["box_count"]["source"] - report["box_count"]["notes"]
+        report["box_count"]["missing"] = max(0, delta)
+        report["box_count"]["extra"] = max(0, -delta)
+        if delta:
+            report["totals"]["remaining"] += 1
     _atomic_write(vault / REPORT_NOTE, _render_report(report), "\n")
     return report

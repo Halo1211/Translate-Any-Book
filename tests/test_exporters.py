@@ -268,6 +268,58 @@ def test_bilingual_adds_source_but_not_for_headings(tmp_path: Path, image_path: 
     assert "Pendahuluan" not in content
 
 
+def test_box_blocks_are_visible_in_every_exporter_and_bilingual(tmp_path: Path, image_path: Path) -> None:
+    book = _book(image_path)
+    book["chapters"][0]["blocks"][1:1] = [
+        {"id": "box-title", "kind": "box", "text": "Box title", "source": "Judul kotak",
+         "level": 0, "verified": True},
+        {"id": "box-member", "kind": "box", "text": "Box member text.", "source": "Teks anggota kotak.",
+         "level": 1, "verified": True},
+    ]
+    out = tmp_path / "boxes"
+    written = exporters.export(book, out, FORMATS, bilingual=True)
+
+    markdown = next(path for path in written if path.suffix == ".md" and path.parent == out)
+    markdown_text = markdown.read_text(encoding="utf-8")
+    assert "> [!note] Box title" in markdown_text
+    assert "> Box member text." in markdown_text
+    assert "> *Judul kotak*" in markdown_text and "> *Teks anggota kotak.*" in markdown_text
+
+    obsidian_note = out / "Sample Book" / "01 - Chapter One.md"
+    obsidian_text = obsidian_note.read_text(encoding="utf-8")
+    assert "> [!note] Box title" in obsidian_text and "> Box member text." in obsidian_text
+
+    html_path = next(path for path in written if path.suffix == ".html")
+    html_text = html_path.read_text(encoding="utf-8")
+    assert '<aside class="box">' in html_text
+    assert "Box title" in html_text and "Judul kotak" in html_text and "Box member text." in html_text
+
+    txt_path = next(path for path in written if path.suffix == ".txt")
+    txt_text = txt_path.read_text(encoding="utf-8")
+    assert "+---" in txt_text and "Box title" in txt_text and "| Box member text." in txt_text
+    assert "Teks anggota kotak." in txt_text
+
+    docx_path = next(path for path in written if path.suffix == ".docx")
+    with zipfile.ZipFile(docx_path) as archive:
+        docx_xml = archive.read("word/document.xml").decode("utf-8")
+    assert "Box title" in docx_xml and "Box member text." in docx_xml
+    assert "<w:pBdr>" in docx_xml and '<w:shd w:val="clear"' in docx_xml
+    assert "Teks anggota kotak." in docx_xml
+
+    epub_path = next(path for path in written if path.suffix == ".epub")
+    epub_text = _zip_text(epub_path)
+    assert '<aside class="box">' in epub_text and "Box member text." in epub_text
+    assert "aside.box" in epub_text and "Judul kotak" in epub_text
+
+    pdf_path = next(path for path in written if path.suffix == ".pdf")
+    pdf = pymupdf.open(pdf_path)
+    try:
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+    finally:
+        pdf.close()
+    assert "Box title" in pdf_text and "Box member text." in pdf_text and "Teks anggota kotak." in pdf_text
+
+
 @pytest.mark.parametrize("fmt", ["markdown", "html", "txt", "docx", "epub", "pdf"])
 def test_draft_notice_present(tmp_path: Path, image_path: Path, fmt: str) -> None:
     out = tmp_path / "out"

@@ -192,6 +192,37 @@ def test_happy_path_exports_reviewed_chapter_files(tmp_path, db):
     assert "Status: **reviewed**" in (out / "00 - Index.md").read_text(encoding="utf-8")
 
 
+def test_pipeline_exports_box_callout_and_layout_box_coverage(tmp_path, db):
+    doc = doc_with([
+        block("title", 1, "Chapter", kind="heading", level=1),
+        block("box-title", 1, "Safety box", kind="box", page=None, level=0),
+        block("box-member", 1, "Keep every member.", kind="box", page=None, level=1),
+        block("box-title-2", 1, "Second box", kind="box", page=None, level=0),
+        block("box-member-2", 1, "Keep this second member.", kind="box", page=None, level=1),
+    ])
+    settings = make_settings(tmp_path)
+    job_id, _ = create_job(db, settings, doc)
+    Engine(settings, db).run(job_id)
+
+    exported = export_job(db, job_id, tmp_path / "output", document=doc, highlight=False)
+    vault = Path(exported["path"])
+    note = (vault / "001.md").read_text(encoding="utf-8")
+    report = (vault / "00 - Layout report.md").read_text(encoding="utf-8")
+
+    assert "> [!note] " in note and "> " in note
+    assert "> <!-- src:box-title -->" in note
+    assert exported["manifest"]["box_count"] == {
+        "measured": True, "source": 2, "notes": 2, "missing": 0, "extra": 0
+    }
+    assert "Box counts match." in report
+    assert "\n\n> [!note] " in note
+    from translate_any_book.enrich import coverage_report
+    coverage = coverage_report(db, job_id, doc, notes_dir=vault)
+    assert coverage["box_counts"]["source"] == 2
+    assert coverage["box_counts"]["notes"] == 2
+    assert coverage["box_counts"]["missing"] == 0
+
+
 def test_deterministic_number_gate_triggers_repair_and_new_revision(tmp_path, db):
     settings = make_settings(tmp_path)
     job_id, _ = create_job(db, settings, one_block_doc("The dose is 10 mg."))

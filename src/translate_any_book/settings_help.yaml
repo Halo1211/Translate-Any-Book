@@ -79,6 +79,11 @@
   id: "Perbaiki teks PDF yang terpotong di tengah kalimat karena kolom, gambar, atau pergantian halaman, supaya tiap kalimat diterjemahkan utuh dan sekali saja. Tidak ada teks yang dihapus."
   example: "false"
   default: "true"
+"extraction.repair_continuations":
+  en: "Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged."
+  id: "Minta dua pemeriksa terpisah yang telah dikonfigurasi untuk memastikan sambungan kalimat PDF yang ambigu sebelum diterjemahkan. Keputusan disimpan berdasarkan teks sumber; jika dua pemeriksa tidak tersedia atau berbeda pendapat, teks dibiarkan tanpa perubahan."
+  example: "true"
+  default: "false"
 "extraction.ocr":
   en: "Read scanned pages locally with MinerU, an Ollama vision model, or RapidOCR. TAB chooses from the installed engines when engine is auto. Pages never leave your computer."
   id: "Baca halaman scan secara lokal dengan MinerU, model vision Ollama, atau RapidOCR. TAB memilih mesin yang tersedia jika engine bernilai auto. Halaman tidak pernah keluar dari komputer Anda."
@@ -165,13 +170,28 @@
   example: "false"
   default: "true"
 "export.layout_fix":
-  en: "After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'."
-  id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar terputus, judul kosong atau dobel, gambar dobel, blok kode tak sengaja) dan memperbaiki yang aman. Tidak ada kata yang diubah; aslinya disimpan di .layout-backup. Sisa masalah dicatat di '00 - Layout report.md'."
+  en: "After export, the layout team checks every note (broken lists and boxes, empty headings, duplicate pictures, accidental code blocks) and fixes only safe issues without deleting words. It compares source and note box counts; remaining issues are listed in '00 - Layout report.md'."
+  id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar dan kotak terputus, judul kosong, gambar dobel, blok kode tak sengaja) dan hanya memperbaiki masalah yang aman tanpa menghapus kata. Jumlah kotak sumber dibandingkan dengan catatan; masalah yang tersisa dicatat di '00 - Layout report.md'."
   example: "false"
   default: "true"
 "export.highlight":
   en: "Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading."
   id: "Sorot dosis, frekuensi, dan angka bersatuan lainnya, serta tebalkan kata peringatan, supaya bagian penting mudah terlihat saat membaca."
+  example: "false"
+  default: "true"
+"export.audit_emphasis":
+  en: "After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit."
+  id: "Setelah penyorotan, periksa setiap catatan hasil ekspor untuk nilai ukuran yang belum disorot, termasuk sel tabel dan kotak info. Temuan ditulis dalam laporan tata letak; audit tidak mengubah teks."
+  example: "false"
+  default: "true"
+"export.figure_audit":
+  en: "Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept."
+  id: "Bandingkan keterangan gambar dan rujukan nomor gambar dari sumber dengan gambar yang benar-benar ditempatkan di catatan hasil ekspor. Setiap kekurangan dilaporkan; teks sumber tetap disimpan."
+  example: "false"
+  default: "true"
+"export.typography":
+  en: "Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words."
+  id: "Tambahkan judul bab, daftar isi lokal, serta tautan bab sebelumnya/berikutnya pada catatan hasil ekspor. Perbaikan mempertahankan kata asli."
   example: "false"
   default: "true"
 "export.summary":
@@ -189,10 +209,75 @@
   id: "Setelah ekspor, perlihatkan beberapa contoh bagian catatan, digambar seperti yang dilihat pembaca, ke AI pemeriksa gambar (roles.vision) dan catat kerusakan tampilan yang terlihat di '00 - Visual check.md'. Memakai beberapa panggilan AI vision per buku; bawaan mati."
   example: "true"
   default: "false"
+"export.audit_book_gate":
+  en: "Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success."
+  id: "Jalankan audit kelengkapan seluruh buku setelah ekspor: cakupan, pemeriksaan catatan dan aset, serta temuan audit tersimpan. Kekurangan yang belum selesai membuat perintah gagal, bukan mengaku berhasil."
+  example: "false"
+  default: "true"
+"export.image_gap_review":
+  en: "Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence."
+  id: "Gunakan geometri halaman PDF untuk menandai kalimat sumber yang hilang tetapi tampak berada di dalam gambar atau tabel. Temuan tetap belum selesai sampai gambar ekspor atau pemeriksaan manusia memberi bukti."
+  example: "false"
+  default: "true"
+"export.output_checks":
+  en: "Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations."
+  id: "Periksa setiap blok terjemahan terhadap catatan yang benar-benar diekspor, termasuk teks yang masih dalam bahasa sumber dan terjemahan yang mencurigakan terlalu pendek."
+  example: "false"
+  default: "true"
+"export.finished_note_audit":
+  en: "Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies."
+  id: "Jalankan pemeriksaan deterministik pada catatan akhir untuk konten kosong, markup tersembunyi, header berulang, rangkaian judul/gambar panjang, tautan rusak, keterangan tanpa gambar, kurung tidak berpasangan, dan salinan potongan usang."
+  example: "false"
+  default: "true"
+"export.crop_recheck":
+  en: "After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed."
+  id: "Setelah perbaikan tata letak, periksa kembali embed catatan dan file aset yang sebenarnya. Potongan yang mencurigakan atau tidak terpasang tetap disimpan dan dilaporkan, tidak dihapus diam-diam."
+  example: "false"
+  default: "true"
+"export.note_second_opinion":
+  en: "Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes."
+  id: "Izinkan perintah pemeriksaan catatan akhir meminta pendapat kedua pada sampel kepada pemeriksa yang dikonfigurasi. Pengaturan privasi tetap mengatur rute online."
+  example: "true"
+  default: "false"
+"export.note_check_sample":
+  en: "Maximum number of finished chapter notes sampled by `tab check-notes`."
+  id: "Jumlah maksimum catatan bab akhir yang diperiksa sebagai sampel oleh `tab check-notes`."
+  example: "12"
+  default: "8"
 
 "extraction.repair_text":
-  en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
-  id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, font simbol yang terbaca sebagai huruf, kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
+  en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, EPUB boxes marked by div/aside, symbol fonts read as letters, and glued words. Every repair is reported and no text is dropped."
+  id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, kotak EPUB bertanda div/aside, font simbol yang terbaca sebagai huruf, dan kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
+  example: "false"
+  default: "true"
+"extraction.follow_epub_links":
+  en: "Follow local EPUB links to XHTML descriptions outside the reading order and attach their text to the chapter that links to them. External web links are never opened."
+  id: "Ikuti tautan lokal EPUB ke uraian XHTML di luar urutan baca dan tambahkan teksnya ke bab yang menautkannya. Tautan web eksternal tidak pernah dibuka."
+  example: "false"
+  default: "true"
+"extraction.preserve_superscripts":
+  en: "Keep EPUB <sup> footnotes and citations visibly superscripted through translation and export. Turn off only if your reader cannot display Unicode superscript characters."
+  id: "Pertahankan catatan kaki dan sitasi <sup> EPUB sebagai superskrip yang terlihat selama penerjemahan dan ekspor. Matikan hanya jika pembaca Anda tidak dapat menampilkan karakter superskrip Unicode."
+  example: "false"
+  default: "true"
+"extraction.repair_pdf_chapters":
+  en: "Use deeper PDF contents entries or clearly printed chapter openers when bookmarks are too broad, and skip citation-only bibliography sections. Skipped source text is retained in the preparation record and reported."
+  id: "Gunakan entri daftar isi PDF yang lebih dalam atau pembuka bab tercetak yang jelas saat penanda terlalu luas, dan lewati bagian bibliografi yang hanya berisi sitasi. Teks sumber yang dilewati tetap disimpan dalam catatan persiapan dan dilaporkan."
+  example: "false"
+  default: "true"
+"extraction.repair_pdf_glyphs":
+  en: "Conservatively repair known damaged PDF ligature glyphs before translation. Every substitution is reported; uncertain text is left unchanged."
+  id: "Perbaiki secara hati-hati glif ligatur PDF yang rusak dan dikenali sebelum penerjemahan. Setiap penggantian dilaporkan; teks yang meragukan dibiarkan."
+  example: "false"
+  default: "true"
+"extraction.glyph_vocabulary":
+  en: "Optional list of words you have verified in this book. TAB may use these words as evidence when a PDF glyph is missing; it never invents a repair from a guess alone."
+  id: "Daftar opsional kata yang sudah Anda verifikasi di buku ini. TAB dapat memakai kata tersebut sebagai bukti saat glif PDF hilang; TAB tidak memperbaiki hanya berdasarkan tebakan."
+  example: "[inflammatory, refined]"
+  default: "[]"
+"extraction.repair_pdf_table_symbols":
+  en: "Re-read PDF table cells from positioned font spans and remap only recognized symbol fonts. Numeric evidence is checked before a cell is changed."
+  id: "Baca ulang sel tabel PDF dari rentang font berposisi dan petakan ulang hanya font simbol yang dikenali. Bukti angka diperiksa sebelum sel diubah."
   example: "false"
   default: "true"
 "extraction.repair_tables":
@@ -200,9 +285,29 @@
   id: "Susun ulang kolom tabel PDF yang mencurigakan dari kata dan posisinya di halaman. Susunan baru hanya dipakai jika semua kata asli tetap ada; perbaikan yang ditolak akan dilaporkan."
   example: "false"
   default: "true"
+"extraction.split_ratio_gate":
+  en: "Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk."
+  id: "Hentikan sebelum terjemahan jika paragraf PDF masih tampak terpotong atau salah urut. Periksa halamannya dan gunakan opsi lanjut khusus hanya jika Anda menerima risikonya."
+  example: "false"
+  default: "true"
 "extraction.review_tables_with_ai":
   en: "Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export."
   id: "Izinkan peran vision opsional memeriksa tabel PDF yang masih mencurigakan setelah perbaikan lokal. Hanya berjalan jika rute vision yang diizinkan tersedia; hasil yang diterima disimpan dalam cache dan dilaporkan saat ekspor."
+  example: "false"
+  default: "true"
+"extraction.incremental_upgrade":
+  en: "Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval."
+  id: "Izinkan `tab upgrade JOB` membaca ulang buku yang berubah atau hasil ekstraksi yang lebih baru sambil mempertahankan terjemahan yang benar-benar sama. Blok sumber lama yang tidak cocok tetap disimpan dan dilaporkan; perubahan besar perlu persetujuan."
+  example: "false"
+  default: "true"
+"export.caption_alignment":
+  en: "Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image."
+  id: "Periksa kembali hubungan gambar dan keterangan setelah perbaikan potongan, serta gunakan koreksi yang sudah ditinjau dari `workspace/jobs/JOB/caption-corrections.yaml`, dengan format `assets: {ID_ASET: {caption_block_id: ID_BLOK, anchor_block_id: ID_BLOK}}`. Koreksi tidak valid akan dilaporkan dan tidak pernah membuang keterangan atau gambar."
+  example: "false"
+  default: "true"
+"export.preserve_user_edits":
+  en: "Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates."
+  id: "Sebelum mengganti hasil ekspor, bandingkan catatan dengan hash hasil sebelumnya. Pertahankan file yang diedit atau tidak terlacak, lalu tulis versi baru di sampingnya sebagai kandidat `.new.md`."
   example: "false"
   default: "true"
 
@@ -313,6 +418,11 @@
   id: "Berapa kali TAB mencoba ulang setelah masalah sementara, misalnya koneksi terputus."
   example: "3"
   default: "2"
+"orchestration.retry_window_seconds":
+  en: "Optional long retry window for temporary network failures. TAB keeps waiting and retrying for at most this many seconds (up to 3 hours), while renewing the job lock and checking pause requests. Authentication and quota errors are not retried. Zero keeps the normal retry limit."
+  id: "Jendela percobaan ulang panjang yang opsional untuk gangguan jaringan sementara. TAB terus menunggu dan mencoba ulang paling lama selama jumlah detik ini (hingga 3 jam), sambil memperbarui kunci kerja dan memeriksa permintaan jeda. Kesalahan autentikasi dan kuota tidak dicoba ulang. Nilai nol memakai batas percobaan biasa."
+  example: "10800"
+  default: "0"
 "orchestration.max_repair_iterations":
   en: "How many fix-and-recheck rounds a part gets. If problems remain after that, TAB stops and asks you instead of pretending it is fine."
   id: "Berapa putaran perbaiki-lalu-periksa ulang untuk satu bagian. Jika masih bermasalah setelahnya, TAB berhenti dan bertanya kepada Anda, bukan pura-pura beres."
@@ -324,6 +434,32 @@
   example: "900"
   default: "900"
 
+"corpus.enabled":
+  en: "Allow the corpus-run command to process a folder of books. Off by default because this can start many translation jobs."
+  id: "Izinkan perintah corpus-run memproses folder berisi banyak buku. Bawaan mati karena perintah ini dapat memulai banyak pekerjaan terjemahan."
+  example: "true"
+  default: "false"
+"corpus.max_workers":
+  en: "Maximum number of books translated at the same time by a corpus run. Each book still follows its own profile and job lease."
+  id: "Jumlah maksimum buku yang diterjemahkan bersamaan dalam proses korpus. Setiap buku tetap mengikuti profil dan kunci kerjanya sendiri."
+  example: "2"
+  default: "1"
+"corpus.reference_patterns":
+  en: "Regular expressions matched against each book's path relative to the corpus folder. Matches are skipped and reported, for example reference-only scans."
+  id: "Ekspresi reguler yang dicocokkan dengan lokasi buku relatif terhadap folder korpus. Buku yang cocok dilewati dan dilaporkan, misalnya hasil pindai yang hanya berisi referensi."
+  example: "['(?i)references?/', 'bibliography']"
+  default: "[]"
+"corpus.auto_merge":
+  en: "After all books in a subfolder finish their audit and export, automatically merge that group. A group is never merged if one of its books failed."
+  id: "Setelah semua buku dalam subfolder lulus audit dan ekspor, gabungkan grup tersebut secara otomatis. Grup tidak pernah digabung jika ada satu buku yang gagal."
+  example: "false"
+  default: "true"
+"merge.semantic_enabled":
+  en: "Use the configured first reviewer to group different chapter titles by topic and add a cautious synthesis to `tab merge` output. Complete source sections remain in the output; if the local/privacy-approved AI is unavailable, TAB uses deterministic merging."
+  id: "Gunakan pemeriksa pertama yang dikonfigurasi untuk mengelompokkan judul bab berbeda berdasarkan topik dan menambahkan sintesis hati-hati ke hasil `tab merge`. Semua bagian sumber tetap disertakan; jika AI lokal/yang disetujui privasi tidak tersedia, TAB memakai penggabungan deterministik."
+  example: "true"
+  default: "false"
+
 "quality.reviewers":
   en: "How many independent reviewers check every part: 1 or 2. Empty = taken from the profile."
   id: "Jumlah pemeriksa independen untuk tiap bagian: 1 atau 2. Kosong = mengikuti profil."
@@ -333,6 +469,11 @@
   en: "If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished."
   id: "Jika masalah serius tidak bisa diperbaiki, tahan bagian itu untuk Anda putuskan, alih-alih mengekspornya sebagai selesai."
   example: "true"
+  default: "true"
+"quality.book_repair_pass":
+  en: "When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked."
+  id: "Jika `tab retry <job>` tidak memilih chunk, jalankan putaran kedua yang dibatasi pada semua blok dengan temuan belum selesai. Hanya blok terdampak yang diperbaiki; keputusan yang memerlukan manusia tetap tertahan."
+  example: "false"
   default: "true"
 
 "quality.review_mode":

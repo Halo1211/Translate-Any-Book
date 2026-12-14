@@ -84,6 +84,9 @@ def test_clean_note_has_no_findings():
     ("LAY008", "# Title\n\n### Jump\n"),
     ("LAY009", "*Figure 1.1 - caption*\n"),
     ("LAY010", "- " + "kata " * 150 + "\n"),
+    ("LAY011", "> [!note]\n"),
+    ("LAY011", "> [!note] Box title\n<!-- src:c001-b0001 -->\n"),
+    ("LAY011", "> [!note] Box title\nEscaped member text.\n"),
 ])
 def test_each_rule_detects_its_case(rule, md):
     found = ids(md)
@@ -144,6 +147,24 @@ def test_lay003_same_line_duplicate_is_reported_not_deleted():
     fixed, applied = lt.fix_markdown(md)
     assert "LAY003" not in applied and fixed == md
     assert "LAY003" in ids(md)
+
+
+def test_lay011_safe_fix_titles_empty_box_and_keeps_member_inside():
+    md = "> [!note]\n<!-- src:c001-b0001 -->\n"
+    fixed, applied = lt.fix_markdown(md)
+    assert "LAY011" in applied
+    assert "> [!note] Note" in fixed
+    assert "> <!-- src:c001-b0001 -->" in fixed
+    assert not (words(md) - words(fixed))
+    assert "LAY011" not in ids(fixed)
+
+
+def test_lay011_safe_fix_requotes_plain_member_without_losing_words():
+    md = "> [!note] Box title\nEscaped member text.\n"
+    fixed, applied = lt.fix_markdown(md)
+    assert "LAY011" in applied
+    assert "> Escaped member text." in fixed
+    assert words(fixed) == words(md)
 
 
 def test_clean_note_needs_no_fix():
@@ -227,6 +248,25 @@ def test_run_layout_team_report_and_backup(tmp_path):
     assert "LAY006" in text
     assert report["totals"]["notes"] == 2
     assert report["totals"]["remaining"] >= 1
+
+
+def test_layout_report_compares_source_and_note_box_counts(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "001.md").write_text(
+        "> [!note] First box\n> first member\n\n> [!note] Second box\n> second member\n",
+        encoding="utf-8",
+    )
+
+    report = lt.run_layout_team(vault, source_box_count=3)
+
+    assert report["box_count"] == {
+        "measured": True, "source": 3, "notes": 2, "missing": 1, "extra": 0
+    }
+    text = (vault / "00 - Layout report.md").read_text(encoding="utf-8")
+    assert "Boxes in source: 3" in text
+    assert "Boxes in notes: 2" in text
+    assert "Missing boxes: 1" in text
 
 
 def test_run_layout_team_ai_fixes_remaining_chunk(tmp_path):

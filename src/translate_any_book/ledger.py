@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS usage_counters(
 
 CHUNK_STATES = ("pending", "translated", "reviewing", "repairing", "passed", "blocked", "approved")
 DONE_STATES = ("passed", "approved")
+_SCHEMA_LOCK = threading.RLock()
 
 
 def _owner_pid_here(owner: str) -> int | None:
@@ -113,11 +114,14 @@ class Ledger:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False, timeout=30, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
-        self._db.executescript(SCHEMA)
-        self._db.execute("INSERT OR IGNORE INTO meta VALUES('schema_version','1')")
-        self._initialize_usage_counters()
+        # A corpus run may open the same workspace ledger from several worker threads at once. SQLite's busy
+        # timeout covers transactions, but PRAGMA journal_mode/DDL during simultaneous first opens can still race.
+        with _SCHEMA_LOCK:
+            self._db = sqlite3.connect(self.path, check_same_thread=False, timeout=30, isolation_level=None)
+            self._db.row_factory = sqlite3.Row
+            self._db.executescript(SCHEMA)
+            self._db.execute("INSERT OR IGNORE INTO meta VALUES('schema_version','1')")
+            self._initialize_usage_counters()
 
     def close(self):
         self._db.close()

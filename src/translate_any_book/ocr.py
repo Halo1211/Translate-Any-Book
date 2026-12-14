@@ -24,6 +24,18 @@ import pymupdf
 
 from .extraction import Block, Document
 
+# DeepSeek-OCR models are trained on their own short task prompts. A long instruction makes them
+# loop and invent text (measured: 32,619 characters of repeated lines for one page, against 688
+# clean characters with "Free OCR.").
+DEEPSEEK_OCR_PROMPT = "Free OCR."
+
+
+def prompt_for(model: str | None) -> str:
+    """The OCR prompt that suits ``model``."""
+    name = str(model or "").lower().replace("_", "-")
+    return DEEPSEEK_OCR_PROMPT if "deepseek-ocr" in name else PROMPT
+
+
 PROMPT = (
     "Extract all visible text from this book page. Preserve headings, list hierarchy, "
     "table rows and units. Do not infer missing text. Mark illegible spans as [unclear]. "
@@ -121,7 +133,7 @@ def ocr_pages(
                 image = _render_png_b64(doc, page_no, dpi)
                 payload = {
                     "model": model,
-                    "prompt": PROMPT,
+                    "prompt": prompt_for(model),
                     "images": [image],
                     "stream": False,
                     "options": {"temperature": 0},

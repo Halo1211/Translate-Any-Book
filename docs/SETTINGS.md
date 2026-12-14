@@ -33,6 +33,11 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `schema_version` | The version of this settings file's layout. TAB updates it for you; you never need to change it. | `1` | `1` |
 | `interface_language` | The language TAB uses for its own messages and menus (not the language of your book). | `en` | `id` |
 | `workspace` | The folder where TAB keeps its progress, its records and your translated books. Relative to the settings file. | `./workspace` | `./workspace` |
+| `corpus.enabled` | Allow the corpus-run command to process a folder of books. Off by default because this can start many translation jobs. | `false` | `true` |
+| `corpus.max_workers` | Maximum number of books translated at the same time by a corpus run. Each book still follows its own profile and job lease. | `1` | `2` |
+| `corpus.reference_patterns` | Regular expressions matched against each book's path relative to the corpus folder. Matches are skipped and reported, for example reference-only scans. | `[]` | `['(?i)references?/', 'bibliography']` |
+| `corpus.auto_merge` | After all books in a subfolder finish their audit and export, automatically merge that group. A group is never merged if one of its books failed. | `true` | `false` |
+| `merge.semantic_enabled` | Use the configured first reviewer to group different chapter titles by topic and add a cautious synthesis to `tab merge` output. Complete source sections remain in the output; if the local/privacy-approved AI is unavailable, TAB uses deterministic merging. | `false` | `true` |
 
 ## Translation
 
@@ -51,6 +56,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 |---|---|---|---|
 | `quality.reviewers` | How many independent reviewers check every part: 1 or 2. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
+| `quality.book_repair_pass` | When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked. | `true` | `false` |
 | `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
 | `quality.audit_repair_enabled` | Allow `tab audit --repair` to make a bounded change to sampled awkward paragraphs. A change is kept only after deterministic checks and a separate semantic review both approve it. Off by default. | `false` | `true` |
 | `quality.audit_repair_max` | Maximum number of audit findings that one `tab audit --repair` command may attempt. TAB displays the upper-bound AI-call estimate before proceeding. | `5` | `3` |
@@ -91,6 +97,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `orchestration.max_workers` | How many parts of the book are worked on at the same time. More is faster but uses quota faster. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `orchestration.timeout_seconds` | How long TAB waits for one AI answer before trying again. | `600` | `900` |
 | `orchestration.retry_limit` | How many times TAB retries after a temporary problem such as a dropped connection. | `2` | `3` |
+| `orchestration.retry_window_seconds` | Optional long retry window for temporary network failures. TAB keeps waiting and retrying for at most this many seconds (up to 3 hours), while renewing the job lock and checking pause requests. Authentication and quota errors are not retried. Zero keeps the normal retry limit. | `0` | `10800` |
 | `orchestration.max_repair_iterations` | How many fix-and-recheck rounds a part gets. If problems remain after that, TAB stops and asks you instead of pretending it is fine. | `2` | `3` |
 | `orchestration.lease_seconds` | Safety lock that stops two TAB windows from working on the same book at once. You rarely need to change it. | `900` | `900` |
 
@@ -117,6 +124,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.watermark_min_pages` | A stamp is only removed if it appears on at least this many pages. Higher means more careful. | `3` | `5` |
 | `extraction.watermark_patterns` | Extra text patterns you want removed wherever they appear, e.g. a library name printed on every page. Advanced: these are regular expressions. | `[]` | `['Property of City Library']` |
 | `extraction.repair_pdf_reading_order` | Fix PDF text that was cut in the middle of sentences by columns, pictures or page breaks, so each sentence is translated once and in one piece. Nothing is deleted. | `true` | `false` |
+| `extraction.repair_continuations` | Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged. | `false` | `true` |
 | `extraction.ocr` | Read scanned pages locally with MinerU, an Ollama vision model, or RapidOCR. TAB chooses from the installed engines when engine is auto. Pages never leave your computer. | `{enabled: false, engine: auto}` | `{enabled: true, engine: auto, model: 'qwen2.5vl:7b'}` |
 | `extraction.ocr.enabled` | Turn on local OCR for scanned pages. Off = pages are listed as needing OCR and are not translated. | `false` | `true` |
 | `extraction.ocr.engine` | Choose auto, MinerU, Ollama vision OCR, or RapidOCR. Auto uses the local GPU, installed engines, and available Ollama model to choose; missing optional engines fall back safely. | `auto` | `auto` |
@@ -129,9 +137,17 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.layout_detector.python` | Path to the Python interpreter in your OCR virtual environment. Leave empty to use .venv-ocr when present. | `automatic` | `.venv-ocr/Scripts/python.exe` |
 | `extraction.layout_detector.device` | Device used for layout detection: auto chooses CUDA when an 8 GB GPU is detected, otherwise CPU. | `auto` | `cuda` |
 | `extraction.layout_detector.conf` | Minimum confidence for a detected figure or table box. Lower values find more boxes but may add false positives. | `0.25` | `0.25` |
-| `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
+| `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, EPUB boxes marked by div/aside, symbol fonts read as letters, and glued words. Every repair is reported and no text is dropped. | `true` | `false` |
+| `extraction.follow_epub_links` | Follow local EPUB links to XHTML descriptions outside the reading order and attach their text to the chapter that links to them. External web links are never opened. | `true` | `false` |
+| `extraction.preserve_superscripts` | Keep EPUB <sup> footnotes and citations visibly superscripted through translation and export. Turn off only if your reader cannot display Unicode superscript characters. | `true` | `false` |
+| `extraction.repair_pdf_chapters` | Use deeper PDF contents entries or clearly printed chapter openers when bookmarks are too broad, and skip citation-only bibliography sections. Skipped source text is retained in the preparation record and reported. | `true` | `false` |
+| `extraction.repair_pdf_glyphs` | Conservatively repair known damaged PDF ligature glyphs before translation. Every substitution is reported; uncertain text is left unchanged. | `true` | `false` |
+| `extraction.glyph_vocabulary` | Optional list of words you have verified in this book. TAB may use these words as evidence when a PDF glyph is missing; it never invents a repair from a guess alone. | `[]` | `[inflammatory, refined]` |
+| `extraction.repair_pdf_table_symbols` | Re-read PDF table cells from positioned font spans and remap only recognized symbol fonts. Numeric evidence is checked before a cell is changed. | `true` | `false` |
 | `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
+| `extraction.split_ratio_gate` | Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk. | `true` | `false` |
 | `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
+| `extraction.incremental_upgrade` | Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval. | `true` | `false` |
 
 ## Results (export)
 
@@ -142,11 +158,23 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.bilingual` | Show the original text under every translated paragraph, so you can compare them while reading. | `false` | `true` |
 | `export.figures` | Copy the book's pictures and tables into the output and place each one in the section it belongs to, with its caption. | `true` | `false` |
 | `export.render_colspan` | Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text. | `true` | `false` |
-| `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
+| `export.layout_fix` | After export, the layout team checks every note (broken lists and boxes, empty headings, duplicate pictures, accidental code blocks) and fixes only safe issues without deleting words. It compares source and note box counts; remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
+| `export.audit_emphasis` | After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit. | `true` | `false` |
+| `export.figure_audit` | Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept. | `true` | `false` |
+| `export.typography` | Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries sit beside the full text, are tied to the source-block and translation hashes, and are omitted with a visible report if they fail evidence checks. Costs are shown before export. | `false` | `true` |
 | `export.polish_all` | After a job passes, optionally polish every translated paragraph before export. Each edit must pass deterministic checks and an independent semantic review; progress and unresolved items are recorded. TAB shows the estimated AI calls first. Off by default. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
+| `export.audit_book_gate` | Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success. | `true` | `false` |
+| `export.image_gap_review` | Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence. | `true` | `false` |
+| `export.output_checks` | Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations. | `true` | `false` |
+| `export.finished_note_audit` | Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies. | `true` | `false` |
+| `export.crop_recheck` | After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed. | `true` | `false` |
+| `export.note_second_opinion` | Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes. | `false` | `true` |
+| `export.note_check_sample` | Maximum number of finished chapter notes sampled by `tab check-notes`. | `8` | `12` |
+| `export.caption_alignment` | Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image. | `true` | `false` |
+| `export.preserve_user_edits` | Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates. | `true` | `false` |
 
 ## Start-up logo
 
