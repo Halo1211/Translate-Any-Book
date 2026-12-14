@@ -114,6 +114,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.watermark_min_pages` | A stamp is only removed if it appears on at least this many pages. Higher means more careful. | `3` | `5` |
 | `extraction.watermark_patterns` | Extra text patterns you want removed wherever they appear, e.g. a library name printed on every page. Advanced: these are regular expressions. | `[]` | `['Property of City Library']` |
 | `extraction.repair_pdf_reading_order` | Fix PDF text that was cut in the middle of sentences by columns, pictures or page breaks, so each sentence is translated once and in one piece. Nothing is deleted. | `true` | `false` |
+| `extraction.repair_continuations` | Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged. | `false` | `true` |
 | `extraction.ocr` | Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama. | `{enabled: false}` | `{enabled: true, model: 'qwen2.5vl:7b'}` |
 | `extraction.ocr.enabled` | Turn on reading of scanned pages with a local Ollama vision model. Off = scanned pages are listed as needing OCR and are not translated. | `false` | `true` |
 | `extraction.ocr.endpoint` | Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost). | `http://127.0.0.1:11434` | `http://127.0.0.1:11434` |
@@ -134,6 +135,9 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.render_colspan` | Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text. | `true` | `false` |
 | `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
+| `export.audit_emphasis` | After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit. | `true` | `false` |
+| `export.figure_audit` | Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept. | `true` | `false` |
+| `export.typography` | Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
 

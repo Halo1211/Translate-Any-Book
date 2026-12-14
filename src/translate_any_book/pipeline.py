@@ -664,7 +664,8 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
 def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bool = False,
                formats: list[str] | None = None, split: str = "book", bilingual: bool = False,
                with_figures: bool = True, document=None, layout_fix: bool = True,
-               highlight: bool = True, crop_ai: dict | None = None, layout_ai: dict | None = None,
+               highlight: bool = True, audit_emphasis: bool = True, figure_audit: bool = True,
+               typography: bool = True, crop_ai: dict | None = None, layout_ai: dict | None = None,
                visual_ai: dict | None = None, table_ai: dict | None = None,
                review_tables: bool = True, render_colspan: bool = True,
                cloud_document_transfer: bool = False,
@@ -872,9 +873,24 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
              f"- Target language: `{job['target_language']}`", f"- Status: **{status}**",
              "- Translated with Translate Any Book. Machine translation: compare important passages with the source.",
              "", "## Chapters", ""]
-    for ch in sorted(chapters):
+    typography_changes = []
+    all_chapters = sorted(chapters)
+    for ch in all_chapters:
         name = f"{ch:03d}.md"
-        atomic_write_text(staging / name, re.sub(r"\n{3,}", "\n\n", "\n\n".join(chapters[ch])).strip() + "\n")
+        chapter_body = re.sub(r"\n{3,}", "\n\n", "\n\n".join(chapters[ch])).strip()
+        if typography:
+            from .enrich import chapter_navigation, repair_typography
+            chapter_body, changes = repair_typography(chapter_body)
+            typography_changes.extend({"chapter": ch, **change} for change in changes)
+            pos = all_chapters.index(ch)
+            chapter_title = next((line.lstrip("# ").strip() for line in chapter_body.splitlines()
+                                  if line.startswith("#")), f"Chapter {ch}")
+            chapter_body = chapter_navigation(
+                chapter_title, ch, chapter_body,
+                all_chapters[pos - 1] if pos else None,
+                all_chapters[pos + 1] if pos + 1 < len(all_chapters) else None,
+            )
+        atomic_write_text(staging / name, chapter_body.rstrip() + "\n")
         index.append(f"- [[{name[:-3]}]]")
     atomic_write_text(staging / "00 - Index.md", "\n".join(index) + "\n")
     manifest = {"job": job_id, "title": job["title"], "source_sha256": job["source_sha256"], "status": status,
@@ -888,6 +904,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         manifest["table_reviews"] = table_review_reports
     if crop_report:
         manifest["crop_team"] = crop_report
+    if typography:
+        manifest["typography"] = {"chapters": len(chapters), "changes": typography_changes}
     if summary_result is not None:
         manifest["summaries"] = {
             "attempted": len(summary_result),
@@ -917,28 +935,30 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         pack = _pack(job["target_language"] or "generic")
         for note in sorted(staging.glob("[0-9][0-9][0-9]*.md")):
             atomic_write_text(note, emphasize(note.read_text(encoding="utf-8"), pack))
-    if layout_fix or highlight:
+    if layout_fix or (highlight and audit_emphasis):
         from .layout_team import run_layout_team
         try:
-            emphasis_audit = None
-            if highlight:
+            emphasis_audit_fn = None
+            if highlight and audit_emphasis:
                 from .checks import _pack
-                from .enrich import audit_emphasis
+                from .enrich import audit_emphasis as audit_emphasis_text
                 pack = _pack(job["target_language"] or "generic")
 
-                def emphasis_audit(text, _note):
+                def emphasis_audit_fn(text, _note):
                     findings = []
                     for line_no, line in enumerate(text.splitlines(), 1):
-                        for item in audit_emphasis(line, pack):
+                        for item in audit_emphasis_text(line, pack):
                             findings.append({"rule_id": f"EMPH-{item['rule']}", "line": line_no,
                                              "detail": item["detail"]})
                     return findings
 
-            if highlight:
+            if highlight and audit_emphasis:
                 lrep = run_layout_team(staging, ai=layout_ai if layout_fix else None, fix=layout_fix,
-                                       extra_audit=emphasis_audit)
-            else:
+                                       extra_audit=emphasis_audit_fn)
+            elif layout_fix:
                 lrep = run_layout_team(staging, ai=layout_ai)
+            else:
+                lrep = run_layout_team(staging, ai=None, fix=False)
             manifest["layout"] = dict(lrep.get("totals") or {})
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - layout polish must never lose the export
@@ -951,6 +971,16 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - an optional check must never lose the export
             ledger.event(job_id, "visual_check_failed", error=str(e)[:300])
+    if figure_audit:
+        try:
+            from .figure_repair import audit_figure_inventory
+            manifest["figure_audit"] = audit_figure_inventory(
+                document, assets, staging, with_figures=with_figures,
+            )
+            atomic_write_json(staging / "manifest.json", manifest)
+        except Exception as e:  # noqa: BLE001 - an inventory issue must not discard the export
+            manifest["figure_audit"] = {"error": str(e)[:300]}
+            ledger.event(job_id, "figure_audit_failed", error=str(e)[:300])
     restored = []
     for n, text in unpolished.items():
         if n.exists() and _word_counts(text) - _word_counts(n.read_text(encoding="utf-8")):

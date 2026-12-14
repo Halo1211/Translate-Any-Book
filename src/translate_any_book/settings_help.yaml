@@ -79,6 +79,11 @@
   id: "Perbaiki teks PDF yang terpotong di tengah kalimat karena kolom, gambar, atau pergantian halaman, supaya tiap kalimat diterjemahkan utuh dan sekali saja. Tidak ada teks yang dihapus."
   example: "false"
   default: "true"
+"extraction.repair_continuations":
+  en: "Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged."
+  id: "Minta dua pemeriksa terpisah yang telah dikonfigurasi untuk memastikan sambungan kalimat PDF yang ambigu sebelum diterjemahkan. Keputusan disimpan berdasarkan teks sumber; jika dua pemeriksa tidak tersedia atau berbeda pendapat, teks dibiarkan tanpa perubahan."
+  example: "true"
+  default: "false"
 "extraction.ocr":
   en: "Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama."
   id: "Baca halaman hasil scan (gambar berisi teks) dengan model AI penglihatan yang berjalan di komputer ANDA lewat Ollama. Halaman tidak pernah keluar dari komputer Anda. Isi enabled: true dan nama modelnya, misalnya model DeepSeek-OCR atau Qwen-VL yang sudah dipasang di Ollama."
@@ -137,6 +142,21 @@
 "export.highlight":
   en: "Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading."
   id: "Sorot dosis, frekuensi, dan angka bersatuan lainnya, serta tebalkan kata peringatan, supaya bagian penting mudah terlihat saat membaca."
+  example: "false"
+  default: "true"
+"export.audit_emphasis":
+  en: "After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit."
+  id: "Setelah penyorotan, periksa setiap catatan hasil ekspor untuk nilai ukuran yang belum disorot, termasuk sel tabel dan kotak info. Temuan ditulis dalam laporan tata letak; audit tidak mengubah teks."
+  example: "false"
+  default: "true"
+"export.figure_audit":
+  en: "Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept."
+  id: "Bandingkan keterangan gambar dan rujukan nomor gambar dari sumber dengan gambar yang benar-benar ditempatkan di catatan hasil ekspor. Setiap kekurangan dilaporkan; teks sumber tetap disimpan."
+  example: "false"
+  default: "true"
+"export.typography":
+  en: "Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words."
+  id: "Tambahkan judul bab, daftar isi lokal, serta tautan bab sebelumnya/berikutnya pada catatan hasil ekspor. Perbaikan mempertahankan kata asli."
   example: "false"
   default: "true"
 "export.summary":
