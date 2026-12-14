@@ -402,9 +402,8 @@ _AI_CACHE: dict[str, str] = {}
 
 AI_PROMPT = """You fix ONLY the layout structure of one chunk of an Obsidian markdown note
 (translated from a book). Fix list levels and indentation, blank lines that break a list,
-standalone heading-like lines, empty headings, and a heading glued to its paragraph
-(drop the repeated heading words once). Join sentence fragments that clearly belong together.
-Do NOT change, add, remove or translate any word, except the once-repeated glued heading.
+standalone heading-like lines, and empty headings. Join sentence fragments that clearly belong together.
+Do NOT change, add, remove or translate any word.
 Never touch lines containing ![[, lines starting with | or >, or caption lines *...*.
 If the chunk is already fine, return it exactly as it is.
 Reply with JSON only: {"md": "<fixed chunk>"}"""
@@ -416,15 +415,14 @@ def clear_ai_cache() -> None:
 
 
 def _word_guard(old: str, new: str) -> bool:
-    """True only when *new* keeps every word of *old*.
+    """True only when *new* keeps every word of *old* in the same order.
 
-    The one exception has to be proved by the text itself: the deterministic
-    LAY003 fix may remove a phrase repeated at the start of the same line (a
-    glued duplicate heading).  Anything else - a heading that is only repeated
-    at the start of the next paragraph, a malfunctioning model, a prompt
-    injection - is rejected, because an accepted answer is written to the vault.
+    Layout edits must not delete content, even when a heading-like phrase is
+    repeated. Any reordering or content change is rejected before it is written.
     """
-    return _words(old) == _words(new)
+    old_words = [word.lower() for word in _WORD.findall(_EMBED.sub(" ", old))]
+    new_words = [word.lower() for word in _WORD.findall(_EMBED.sub(" ", new))]
+    return old_words == new_words
 
 
 def _protected_lines(md: str) -> list[str]:

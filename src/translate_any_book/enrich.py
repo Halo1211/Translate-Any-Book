@@ -622,6 +622,7 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
         return {(f["severity"], f["problem"]) for f in fs if f["severity"] in ("critical", "high")}
 
     report = {"sampled": len(pick), "polished": [], "rejected": [], "findings": []}
+    eligible: list[tuple[dict, str, list[dict]]] = []
     for p in pick:
         new_text = polished.get(p["id"])
         if not new_text:
@@ -639,6 +640,59 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
                     + ", ".join(sorted(problem for _, problem in new_sev)),
                 }
             )
+            continue
+        eligible.append((p, new_text, after))
+
+    changed = [(p, new_text, after) for p, new_text, after in eligible if new_text != p["draft"]]
+    approved: set[str] = set()
+    if changed:
+        review_items = [
+            {"id": p["id"], "source": p["source"], "original_translation": p["draft"],
+             "polished_translation": new_text}
+            for p, new_text, _ in changed
+        ]
+        review_prompt = (
+            "<task>polish-semantic-review</task>\n"
+            f"You are an independent semantic reviewer for translations into {target_lang}.\n"
+            "For every item, compare the source, original translation, and polished translation. "
+            "Approve only if the polished translation preserves the original translation's full meaning, "
+            "including claims, negation, uncertainty, conditions, quantities, units, and who did what. "
+            "When uncertain or when any meaning may have changed, reject it. Do not edit the text.\n\n"
+            + _polish_payload(review_items)
+            + '\n\nReply with JSON only: {"reviews": [{"id": "<id>", "equivalent": true|false}]}'
+        )
+        try:
+            result = provider.run("polish-review", review_prompt, 60)
+            raw = result.text if hasattr(result, "text") else str(result)
+            review_obj = json.loads(raw)
+            reviews = review_obj.get("reviews") or []
+            if isinstance(reviews, list):
+                review_by_id = {}
+                duplicates = set()
+                for item in reviews:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    item_id = str(item["id"])
+                    if item_id in review_by_id:
+                        duplicates.add(item_id)
+                    review_by_id[item_id] = item
+                approved = {
+                    p["id"] for p, _, _ in changed
+                    if p["id"] in review_by_id
+                    and p["id"] not in duplicates
+                    and review_by_id[p["id"]].get("equivalent") is True
+                }
+        except Exception:
+            approved = set()
+
+    for p, new_text, after in eligible:
+        if new_text != p["draft"] and p["id"] not in approved:
+            report["rejected"].append({
+                "id": p["id"],
+                "block_id": p["id"],
+                "page": p["block"].get("page"),
+                "detail": "semantic review did not confirm equivalence; original translation retained",
+            })
             continue
         tr = p["chunk"]["translation"] or {}
         tr[p["id"]] = new_text

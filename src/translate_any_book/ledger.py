@@ -36,6 +36,10 @@ CREATE INDEX IF NOT EXISTS ix_events_job ON events(job_id, seq);
 CREATE TABLE IF NOT EXISTS review_cache(key TEXT PRIMARY KEY, result_json TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS translation_memory(key TEXT NOT NULL, target_lang TEXT NOT NULL, translation_json TEXT NOT NULL,
   PRIMARY KEY(key,target_lang));
+CREATE TABLE IF NOT EXISTS usage_counters(
+  job_id TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+  cost_unknown_calls INTEGER NOT NULL DEFAULT 0, review_calls_avoided INTEGER NOT NULL DEFAULT 0);
 """
 
 CHUNK_STATES = ("pending", "translated", "reviewing", "repairing", "passed", "blocked", "approved")
@@ -113,6 +117,7 @@ class Ledger:
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
         self._db.execute("INSERT OR IGNORE INTO meta VALUES('schema_version','1')")
+        self._initialize_usage_counters()
 
     def close(self):
         self._db.close()
@@ -128,6 +133,72 @@ class Ledger:
                 self._db.execute("ROLLBACK")
                 raise
 
+    def _initialize_usage_counters(self):
+        """One-time complete backfill for ledgers created before usage counters existed."""
+        with self._lock:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT value FROM meta WHERE key='usage_counters_version'").fetchone()
+                if row and row["value"] == "1":
+                    db.execute("COMMIT")
+                    return
+                totals: dict[str, dict] = {}
+
+                def counter(job_id):
+                    return totals.setdefault(job_id, {
+                        "calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+                        "cost_unknown_calls": 0, "review_calls_avoided": 0,
+                    })
+
+                for row in db.execute("SELECT job_id, provider, usage_json FROM tasks"):
+                    if row["provider"] == "deterministic":
+                        continue
+                    total = counter(row["job_id"])
+                    usage = json.loads(row["usage_json"] or "{}")
+                    total["calls"] += 1
+                    total["input_tokens"] += usage.get("input_tokens") or 0
+                    total["output_tokens"] += usage.get("output_tokens") or 0
+                    if usage.get("cost_usd") is None:
+                        total["cost_unknown_calls"] += 1
+                    else:
+                        total["cost_usd"] += usage["cost_usd"]
+                for row in db.execute("SELECT job_id, COUNT(*) AS n FROM events "
+                                      "WHERE type='review_cache_hit' GROUP BY job_id"):
+                    counter(row["job_id"])["review_calls_avoided"] = row["n"]
+                db.execute("DELETE FROM usage_counters")
+                db.executemany(
+                    "INSERT INTO usage_counters(job_id,calls,input_tokens,output_tokens,cost_usd,"
+                    "cost_unknown_calls,review_calls_avoided) VALUES(?,?,?,?,?,?,?)",
+                    [(job_id, value["calls"], value["input_tokens"], value["output_tokens"],
+                      value["cost_usd"], value["cost_unknown_calls"], value["review_calls_avoided"])
+                     for job_id, value in totals.items()],
+                )
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('usage_counters_version','1')")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def _adjust_usage_counter(db, job_id, provider, usage, direction):
+        if provider == "deterministic":
+            return
+        usage = json.loads(usage or "{}") if isinstance(usage, str) else (usage or {})
+        cost = usage.get("cost_usd")
+        db.execute(
+            "INSERT OR IGNORE INTO usage_counters(job_id) VALUES(?)",
+            (job_id,),
+        )
+        db.execute(
+            "UPDATE usage_counters SET calls=calls+?, input_tokens=input_tokens+?, "
+            "output_tokens=output_tokens+?, cost_usd=cost_usd+?, "
+            "cost_unknown_calls=cost_unknown_calls+? WHERE job_id=?",
+            (direction, direction * (usage.get("input_tokens") or 0),
+             direction * (usage.get("output_tokens") or 0),
+             direction * (cost or 0), direction * (1 if cost is None else 0), job_id),
+        )
+
     def q(self, sql, args=()):
         with self._lock:
             return [dict(r) for r in self._db.execute(sql, args).fetchall()]
@@ -135,8 +206,22 @@ class Ledger:
     # ---------------------------------------------------------------- events
     def event(self, job_id: str, type_: str, **data):
         with self._lock:
-            self._db.execute("INSERT INTO events(job_id, ts, type, data_json) VALUES(?,?,?,?)",
-                             (job_id, time.time(), type_, json.dumps(data, ensure_ascii=False)))
+            db = self._db
+            if type_ == "review_cache_hit":
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.execute("INSERT INTO events(job_id, ts, type, data_json) VALUES(?,?,?,?)",
+                               (job_id, time.time(), type_, json.dumps(data, ensure_ascii=False)))
+                    db.execute("INSERT OR IGNORE INTO usage_counters(job_id) VALUES(?)", (job_id,))
+                    db.execute("UPDATE usage_counters SET review_calls_avoided=review_calls_avoided+1 "
+                               "WHERE job_id=?", (job_id,))
+                    db.execute("COMMIT")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
+            else:
+                db.execute("INSERT INTO events(job_id, ts, type, data_json) VALUES(?,?,?,?)",
+                           (job_id, time.time(), type_, json.dumps(data, ensure_ascii=False)))
 
     def events(self, job_id: str, after: int = 0, limit: int = 500):
         rows = self.q("SELECT * FROM events WHERE job_id=? AND seq>? ORDER BY seq LIMIT ?", (job_id, after, limit))
@@ -258,14 +343,20 @@ class Ledger:
             db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,NULL)",
                        (tid, job_id, chunk_id, role, provider, model, "running", attempt, revision, prompt_sha,
                         time.time()))
+            self._adjust_usage_counter(db, job_id, provider, {}, 1)
         self.event(job_id, "task_started", task=tid, chunk=chunk_id, role=role, provider=provider, model=model,
                    attempt=attempt)
         return tid
 
     def finish_task(self, job_id, tid, state, usage=None, error=None):
         with self.tx() as db:
+            task = db.execute("SELECT provider, usage_json FROM tasks WHERE id=?", (tid,)).fetchone()
+            if task:
+                self._adjust_usage_counter(db, job_id, task["provider"], task["usage_json"], -1)
             db.execute("UPDATE tasks SET state=?, usage_json=?, error=?, ended=? WHERE id=?",
                        (state, json.dumps(usage or {}), error, time.time(), tid))
+            if task:
+                self._adjust_usage_counter(db, job_id, task["provider"], usage or {}, 1)
         self.event(job_id, "task_finished", task=tid, state=state, error=error, usage=usage or {})
 
     def tasks(self, job_id: str, limit: int = 1000):
@@ -278,22 +369,17 @@ class Ledger:
         return self.q("SELECT COUNT(*) n FROM tasks WHERE job_id=? AND provider!='deterministic'", (job_id,))[0]["n"]
 
     def usage_totals(self, job_id: str) -> dict:
-        tot = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "cost_unknown_calls": 0,
-               "review_calls_avoided": sum(1 for e in self.events(job_id, limit=100000)
-                                            if e["type"] == "review_cache_hit")}
-        for t in self.tasks(job_id, 100000):
-            if t["provider"] == "deterministic":
-                continue
-            u = t["usage"]
-            tot["calls"] += 1
-            tot["input_tokens"] += u.get("input_tokens") or 0
-            tot["output_tokens"] += u.get("output_tokens") or 0
-            if u.get("cost_usd") is None:
-                tot["cost_unknown_calls"] += 1
-            else:
-                tot["cost_usd"] += u["cost_usd"]
-        tot["cost_usd"] = round(tot["cost_usd"], 6)
-        return tot
+        rows = self.q(
+            "SELECT calls, input_tokens, output_tokens, cost_usd, cost_unknown_calls, "
+            "review_calls_avoided FROM usage_counters WHERE job_id=?",
+            (job_id,),
+        )
+        if not rows:
+            return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+                    "cost_unknown_calls": 0, "review_calls_avoided": 0}
+        total = rows[0]
+        total["cost_usd"] = round(total["cost_usd"], 6)
+        return total
 
     def get_review_cache(self, key):
         rows = self.q("SELECT result_json FROM review_cache WHERE key=?", (key,))

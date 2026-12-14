@@ -235,7 +235,7 @@ def validate(s: Settings, *, for_run: bool = False) -> list[str]:
 
 def redacted(s: Settings) -> dict:
     d = copy.deepcopy(s.data)
-    for p in d["providers"].values():
+    for p in d.get("providers", {}).values():
         env = p.get("api_key_env")
         if env:
             p["api_key_env"] = f"{env} ({'set' if os.environ.get(env) else 'NOT set'})"
