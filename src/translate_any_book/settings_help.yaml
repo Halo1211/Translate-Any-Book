@@ -134,6 +134,11 @@
   id: "Sorot dosis, frekuensi, dan angka bersatuan lainnya, serta tebalkan kata peringatan, supaya bagian penting mudah terlihat saat membaca."
   example: "false"
   default: "true"
+"export.summary":
+  en: "Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section."
+  id: "Minta pemeriksa yang dikonfigurasi merangkum setiap bagian panjang saat ekspor. Ringkasan hanya disertakan jika angka dan satuannya memang ada di bagian tersebut."
+  example: "true"
+  default: "false"
 "export.visual_check":
   en: "After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default."
   id: "Setelah ekspor, perlihatkan beberapa contoh bagian catatan, digambar seperti yang dilihat pembaca, ke AI pemeriksa gambar (roles.vision) dan catat kerusakan tampilan yang terlihat di '00 - Visual check.md'. Memakai beberapa panggilan AI vision per buku; bawaan mati."

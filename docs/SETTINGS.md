@@ -131,6 +131,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.figures` | Copy the book's pictures and tables into the output and place each one in the section it belongs to, with its caption. | `true` | `false` |
 | `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
+| `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
 
 ## Start-up logo

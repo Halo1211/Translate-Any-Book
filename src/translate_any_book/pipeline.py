@@ -631,7 +631,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                formats: list[str] | None = None, split: str = "book", bilingual: bool = False,
                with_figures: bool = True, document=None, layout_fix: bool = True,
                highlight: bool = True, crop_ai: dict | None = None, layout_ai: dict | None = None,
-               visual_ai: dict | None = None) -> dict:
+               visual_ai: dict | None = None, summary: bool = False, summary_ai: object | None = None) -> dict:
     """Whole-book gate + atomic Markdown/Obsidian export. Unverified chunks are exported only when allowed and are
     clearly marked."""
     job = ledger.job(job_id)
@@ -699,6 +699,27 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     def source_quote(text: str) -> str:
         return "\n".join(f"> *{line}*" for line in (text or "").split("\n") if line.strip())
 
+    export_book = None
+    summary_result = None
+    summaries_before: dict[tuple[int, str], list[str]] = {}
+    summaries_after: dict[tuple[int, str], list[str]] = {}
+    if summary:
+        from .enrich import attach_summaries, summarize_sections
+        export_book = build_book(ledger, job_id, assets, staging / "assets")
+        summary_provider = summary_ai.get("provider") if isinstance(summary_ai, dict) else summary_ai
+        summary_result = summarize_sections(export_book, summary_provider)
+        attach_summaries(export_book, summary_result)
+        for ch in export_book.get("chapters", []):
+            for block in ch.get("blocks", []):
+                if block.get("kind") != "summary":
+                    continue
+                dest = summaries_after if block.get("after_anchor") else summaries_before
+                dest.setdefault((ch.get("number"), block.get("anchor_id")), []).append(block["text"])
+
+    def summary_callout(text: str) -> str:
+        title, *body = (text or "Summary").splitlines()
+        return "> [!summary] " + title + ("\n" + "\n".join("> " + line for line in body) if body else "")
+
     chapters: dict[int, list[str]] = {}
     for c in chunks:
         lines = chapters.setdefault(c["chapter"], [])
@@ -706,6 +727,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             lines.append(f"> [!warning] Not verified ({c['state']}): chunk {c['id']}. Compare with the source.\n")
         for b in c["blocks"]:
             text = translated(b["id"])
+            for summary_text in summaries_before.get((c["chapter"], b["id"]), []):
+                lines.append(summary_callout(summary_text))
             placed_here = b["kind"] == "caption" and b["id"] in placed_captions
             if not placed_here:                 # a placed caption is written under its figure below
                 if b["kind"] == "heading":
@@ -746,6 +769,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 if bilingual and b["kind"] != "heading" and (b["text"] or "").strip():
                     lines.append(source_quote(b["text"]))
             lines.append(f"<!-- src:{b['id']}" + (f" p{b['page']}" if b.get("page") else "") + " -->")
+            for summary_text in summaries_after.get((c["chapter"], b["id"]), []):
+                lines.append(summary_callout(summary_text))
             if placed_here:
                 continue
             for a in anchors.get(b["id"], []):
@@ -779,11 +804,20 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     manifest["assets"] = len(assets)
     if crop_report:
         manifest["crop_team"] = crop_report
+    if summary_result is not None:
+        manifest["summaries"] = {
+            "attempted": len(summary_result),
+            "accepted": sum(bool(points) for points in summary_result.values()),
+            "rejected": [title for title, points in summary_result.items() if not points],
+        }
+        if summary_ai is None:
+            manifest["summaries"]["note"] = "no local or privacy-approved reviewer route was available"
     extra = [f for f in (formats or []) if f != "obsidian"]
     if extra:
         from . import exporters
-        book = build_book(ledger, job_id, assets, staging / "assets")
-        written = exporters.export(book, staging / "formats", extra, split=split, bilingual=bilingual)
+        if export_book is None:
+            export_book = build_book(ledger, job_id, assets, staging / "assets")
+        written = exporters.export(export_book, staging / "formats", extra, split=split, bilingual=bilingual)
         manifest["formats"] = {f: [str(p.relative_to(staging)) for p in written if p.suffix.lstrip(".") in
                                    (f, "md" if f == "markdown" else f)] for f in extra}
     atomic_write_json(staging / "manifest.json", manifest)
@@ -797,10 +831,28 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         pack = _pack(job["target_language"] or "generic")
         for note in sorted(staging.glob("[0-9][0-9][0-9]*.md")):
             atomic_write_text(note, emphasize(note.read_text(encoding="utf-8"), pack))
-    if layout_fix:
+    if layout_fix or highlight:
         from .layout_team import run_layout_team
         try:
-            lrep = run_layout_team(staging, ai=layout_ai)
+            emphasis_audit = None
+            if highlight:
+                from .checks import _pack
+                from .enrich import audit_emphasis
+                pack = _pack(job["target_language"] or "generic")
+
+                def emphasis_audit(text, _note):
+                    findings = []
+                    for line_no, line in enumerate(text.splitlines(), 1):
+                        for item in audit_emphasis(line, pack):
+                            findings.append({"rule_id": f"EMPH-{item['rule']}", "line": line_no,
+                                             "detail": item["detail"]})
+                    return findings
+
+            if highlight:
+                lrep = run_layout_team(staging, ai=layout_ai if layout_fix else None, fix=layout_fix,
+                                       extra_audit=emphasis_audit)
+            else:
+                lrep = run_layout_team(staging, ai=layout_ai)
             manifest["layout"] = dict(lrep.get("totals") or {})
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - layout polish must never lose the export
