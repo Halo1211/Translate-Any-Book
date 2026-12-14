@@ -16,7 +16,7 @@ Generic, book- and language-neutral ports of the legacy tools:
     numbers and empty highlights.
 * legacy/cmd_polish.txt -> polish_sample(ledger, job_id, provider, n=60)
     Language-editor polish of a random sample; accepted only when
-    checks.check_block on the polished text adds no new high/critical finding.
+    checks.check_block on the polished text adds no new finding.
 
 No real book text is ever printed or stored; tests use synthetic PDFs/EPUBs
 generated in tmp_path. No network calls are made.
@@ -436,6 +436,45 @@ def summarize_sections(book: dict, provider, min_chars: int = 800) -> dict:
     return summaries
 
 
+def attach_summaries(book: dict, summaries: dict) -> dict:
+    """Insert accepted summaries into their sections as non-source summary blocks."""
+    seen: dict[str, int] = {}
+    for chapter in book.get("chapters", []) or []:
+        sections = list(_iter_sections(chapter))
+        blocks = chapter.get("blocks", [])
+        for section in sections:
+            title = section.get("title") or f"chapter {chapter.get('number')}"
+            seen[title] = seen.get(title, 0) + 1
+            key = title if seen[title] == 1 else f"{title} ({seen[title]})"
+            points = summaries.get(key)
+            if not points:
+                continue
+            anchor = section["blocks"][0] if section.get("blocks") else None
+            if anchor is None:
+                continue
+            try:
+                index = next(i for i, block in enumerate(blocks) if block is anchor or block.get("id") == anchor.get("id"))
+            except StopIteration:
+                continue
+            # A section starts at its heading. Put the callout directly after it; an unnamed section
+            # starts at its first body block, so put the callout before that block.
+            after_heading = anchor.get("kind") == "heading"
+            insert_at = index + 1 if after_heading else index
+            blocks.insert(insert_at, {
+                "id": f"summary-{chapter.get('number')}-{seen[title]}",
+                "kind": "summary",
+                "text": "Summary\n" + "\n".join(f"- {point}" for point in points),
+                "source": "",
+                "level": 0,
+                "page": anchor.get("page"),
+                "verified": anchor.get("verified", True),
+                "image_path": None,
+                "anchor_id": anchor.get("id"),
+                "after_anchor": after_heading,
+            })
+    return book
+
+
 # --------------------------------------------------------------------------- #
 # emphasis: highlight measures, bold warning words
 # --------------------------------------------------------------------------- #
@@ -567,7 +606,7 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
     """Language-edit a random sample of translated paragraphs.
 
     Accept a polished block only if checks.check_block on the polished text adds
-    no new high/critical finding compared with the draft.  Accepted
+    no new finding compared with the draft. Accepted
     translations are written back to the ledger.  Every decision is reported.
     """
     if provider is None:
@@ -618,8 +657,8 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
     except Exception:
         polished = {}
 
-    def severe(fs):
-        return {(f["severity"], f["problem"]) for f in fs if f["severity"] in ("critical", "high")}
+    def finding_keys(fs):
+        return {(f["severity"], f["problem"]) for f in fs}
 
     report = {"sampled": len(pick), "polished": [], "rejected": [], "findings": []}
     eligible: list[tuple[dict, str, list[dict]]] = []
@@ -629,15 +668,15 @@ def polish_sample(ledger, job_id, provider, n: int = 60, *, src_lang: str | None
             continue
         before = checks.check_block(p["block"], p["draft"], src_lang=lang, tgt_lang=target_lang)
         after = checks.check_block(p["block"], new_text, src_lang=lang, tgt_lang=target_lang)
-        new_sev = severe(after) - severe(before)
-        if new_sev:
+        new_findings = finding_keys(after) - finding_keys(before)
+        if new_findings:
             report["rejected"].append(
                 {
                     "id": p["id"],
                     "block_id": p["id"],
                     "page": p["block"].get("page"),
-                    "detail": "new high/critical finding(s): "
-                    + ", ".join(sorted(problem for _, problem in new_sev)),
+                    "detail": "new finding(s): "
+                    + ", ".join(sorted(problem for _, problem in new_findings)),
                 }
             )
             continue

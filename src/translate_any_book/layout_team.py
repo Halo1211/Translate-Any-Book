@@ -560,10 +560,11 @@ def _render_report(report: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20) -> dict:
+def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20, fix: bool = True,
+                    extra_audit=None) -> dict:
     """Audit an exported Obsidian vault, fix notes in place and write the layout report.
 
-    Deterministic fixes always run (atomic writes, the original note is copied to
+    Deterministic fixes run when ``fix`` is true (atomic writes, the original note is copied to
     ``<vault>/.layout-backup/``). When ``ai`` is given (a provider, a callable
     chunk->chunk, or ``{"provider", "model", "timeout"}``), remaining flagged
     chunks are offered to it, at most ``max_ai_chunks`` requests.
@@ -584,17 +585,26 @@ def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20) 
         original, newline = _read_note(note)
         text = original
         applied: list[str] = []
-        for _ in range(3):
-            fixed, rules = fix_markdown(text)
-            applied.extend(rules)
-            if fixed == text:
-                break
-            text = fixed
+        if fix:
+            for _ in range(3):
+                fixed, rules = fix_markdown(text)
+                applied.extend(rules)
+                if fixed == text:
+                    break
+                text = fixed
         ai_sent = 0
-        if fixer is not None and ai_left > 0:
+        if fix and fixer is not None and ai_left > 0:
             text, ai_sent = _ai_fix_text(text, fixer, ai_left)
             ai_left -= ai_sent
         remaining = audit_markdown(text, assets_dir=vault)
+        if extra_audit is not None:
+            try:
+                remaining.extend(extra_audit(text, rel) or [])
+            except Exception as exc:
+                # Keep audit failures visible without hiding ordinary layout findings or blocking export.
+                remaining.append({"rule_id": "AUDIT-ERROR", "line": 1,
+                                  "detail": f"additional audit failed: {type(exc).__name__}: {str(exc)[:200]}"})
+        remaining.sort(key=lambda f: (f.get("line", 0), f.get("rule_id", "")))
         changed = text != original
         if changed:
             backup = backup_root / rel

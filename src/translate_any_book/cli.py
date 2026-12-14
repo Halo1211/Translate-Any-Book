@@ -290,6 +290,11 @@ def _prepare(args, s):
     return doc, chunks, estimate(chunks, s.profile())
 
 
+def _effective_for_book(s, book_path):
+    from .settings_tools import effective
+    return effective(s, book_path)
+
+
 def _pages_of_chunks(chunks) -> list[tuple[int, int]]:
     spans = []
     for c in chunks:
@@ -405,18 +410,27 @@ def _job_settings_problem(job, s) -> str | None:
 
 def cmd_plan(args):
     s = _settings(args)
+    book_path = _find_book(args.book, s)
+    s = _effective_for_book(s, book_path)
+    args.book = str(book_path)
     from .prepare import pending_ocr_pages
     doc, chunks, est = _prepare(args, s)
     pages = pending_ocr_pages(doc)
+    from .settings_tools import book_overrides
+    override_path = book_path.with_name(book_path.name + ".tab.yaml")
+    override_used = bool(book_overrides(book_path))
     rep = {"title": doc.title, "format": doc.format, "chapters": len(doc.chapters), "blocks": len(doc.blocks),
            "warnings": doc.warnings[:20], "estimate": est, "profile": s.data["translation"]["profile"],
            "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"],
+           "book_override": str(override_path) if override_used else None,
            "ocr_pages_pending": len(pages)}
     if args.json:
         return out(args, rep) or EXIT_OK
     if not doc.blocks:
         print(f"Book        : {doc.title} ({doc.format.upper()})")
         print("Text        : no text layer found - this looks like a scanned book (pictures of pages).")
+        if override_used:
+            print(f"Book settings: using {override_path.name}")
         print(f"Scanned     : {len(pages)} page(s) will be read with the local vision model after you confirm.")
         print("\nNo AI was used for this plan, and nothing was sent anywhere.")
         print("Next: tab start \"<book>\" - it reads the scanned pages first, then translates.")
@@ -430,6 +444,8 @@ def cmd_plan(args):
     print(f"AI requests : about {calls['base']:,} (at least {calls['low']:,}, at most about {calls['high']:,} if many "
           "parts need repairs)")
     print(f"Speed       : {rep['profile']} - {rep['workers']} piece(s) at the same time")
+    if override_used:
+        print(f"Book settings: using {override_path.name}")
     if doc.warnings:
         print("Notes:")
     for w in doc.warnings[:10]:
@@ -566,11 +582,6 @@ def cmd_lessons(args):
 def cmd_start(args):
     from .pipeline import Engine
     s = _settings(args)
-    errs = config.validate(s, for_run=True)
-    if errs:
-        print("Cannot start - fix these first (or run `tab setup`):\n" + "\n".join("  - " + e for e in errs),
-              file=sys.stderr)
-        return EXIT_CONFIG
     db = _ledger(s)
     looks_like_file = bool(args.book) and Path(args.book).suffix.lower() in (
         ".pdf", ".epub", ".docx", ".html", ".htm", ".md", ".markdown", ".txt")
@@ -578,6 +589,20 @@ def cmd_start(args):
                                    any((f / args.book).is_file() for f in _books_folders(s)))
     if looks_like_file and not is_book:
         _find_book(args.book, s)          # explains where the book was looked for
+    if is_book:
+        book_path = _find_book(args.book, s)
+        s = _effective_for_book(s, book_path)
+        args.book = str(book_path)
+    else:
+        job_id = _resolve_job(db, args.book)
+        source_path = db.job(job_id).get("source_path")
+        if source_path:
+            s = _effective_for_book(s, source_path)
+    errs = config.validate(s, for_run=True)
+    if errs:
+        print("Cannot start - fix these first (or run `tab setup`):\n" + "\n".join("  - " + e for e in errs),
+              file=sys.stderr)
+        return EXIT_CONFIG
     if is_book:
         doc, chunks, est = _prepare(args, s)
         if args.redo or any(j["title"] == doc.title and j["format"] == doc.format and
@@ -603,7 +628,6 @@ def cmd_start(args):
         from .prepare import save_document
         save_document(doc, s.workspace / "jobs" / job_id / "document.json")
     else:
-        job_id = _resolve_job(db, args.book)
         est = None
         problem = _job_settings_problem(db.job(job_id), s)
         if problem:
@@ -620,7 +644,14 @@ def cmd_start(args):
     st = db.job(job_id)["state"]
     if args.export and st == "translated":
         from .pipeline import export_job
-        r = export_job(db, job_id, s.workspace / "output")
+        ex = s.data.get("export", {})
+        r = export_job(db, job_id, s.workspace / "output", formats=ex.get("formats"),
+                       split=ex.get("split", "book"), bilingual=ex.get("bilingual", False),
+                       with_figures=ex.get("figures", True), layout_fix=ex.get("layout_fix", True),
+                       highlight=ex.get("highlight", True),
+                       visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
+                       summary=ex.get("summary", False),
+                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
         print(f"Exported to {r['path']}")
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
@@ -756,6 +787,9 @@ def cmd_export(args):
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
+    source_path = db.job(jid).get("source_path")
+    if source_path:
+        s = _effective_for_book(s, source_path)
     try:
         ex = s.data.get("export", {})
         fmts = [f.strip() for f in (args.format or ",".join(ex.get("formats") or ["obsidian"])).split(",") if f.strip()]
@@ -772,7 +806,8 @@ def cmd_export(args):
                        visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
                        formats=fmts, split=args.split or ex.get("split", "book"),
                        bilingual=args.bilingual or bool(ex.get("bilingual")),
-                       with_figures=ex.get("figures", True))
+                       with_figures=ex.get("figures", True), summary=ex.get("summary", False),
+                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return EXIT_GATE
@@ -821,6 +856,26 @@ def cmd_audit(args):
     return EXIT_OK
 
 
+def cmd_polish(args):
+    from .enrich import polish_sample
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    source_path = db.job(jid).get("source_path")
+    if source_path:
+        s = _effective_for_book(s, source_path)
+    result = polish_sample(db, jid, _role_enricher(s, "reviewer_1"), args.sample)
+    if args.json:
+        return out(args, result) or EXIT_OK
+    print(f"Polished sample: {result.get('sampled', 0)} sampled, "
+          f"{len(result.get('polished', []))} accepted, {len(result.get('rejected', []))} rejected.")
+    if result.get("note"):
+        print("Note: " + result["note"])
+    for rejected in result.get("rejected", []):
+        print(f"  ! {rejected.get('id')}: {rejected.get('detail')}")
+    return EXIT_OK
+
+
 def _role_ai(s, role: str) -> dict | None:
     """Provider bundle for an optional helper role (vision / layout), or None when not configured."""
     from .providers import make
@@ -839,6 +894,19 @@ def _role_ai(s, role: str) -> dict | None:
         return None
     return {"provider": make(pid, pcfg), "model": model,
             "timeout": int(s.data.get("orchestration", {}).get("timeout_seconds") or 600)}
+
+
+def _role_enricher(s, role: str):
+    """Adapt a configured route to enrich's task-name provider interface."""
+    bundle = _role_ai(s, role)
+    if not bundle:
+        return None
+
+    class RoutedProvider:
+        def run(self, _task, prompt, _timeout):
+            return bundle["provider"].run(bundle["model"], prompt, bundle["timeout"])
+
+    return RoutedProvider()
 
 
 def cmd_open(args):
@@ -991,6 +1059,10 @@ def build_parser():
     sp.add_argument("job", nargs="?")
     sp.add_argument("--sample", type=int, default=30)
     sp.set_defaults(fn=cmd_audit)
+    sp = sub.add_parser("polish", help="polish a sample of translated paragraphs (safe changes only)")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--sample", type=_positive_int, default=60, help="number of paragraphs to sample")
+    sp.set_defaults(fn=cmd_polish)
     sp = sub.add_parser("coverage", help="prove nothing was lost: source -> extraction -> translation (no AI)")
     sp.add_argument("job", nargs="?")
     sp.set_defaults(fn=cmd_coverage)

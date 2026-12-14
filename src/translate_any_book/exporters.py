@@ -347,6 +347,11 @@ def _md_block(
 
     if kind == "heading":
         main = f"{'#' * _level(block)} {text}{marker}"
+    elif kind == "summary":
+        points = text.splitlines()
+        title = points[0] if points else "Summary"
+        body = "\n".join(f"> {line}" for line in points[1:])
+        main = f"> [!summary] {title}\n{body}".rstrip()
     elif kind == "list_item":
         main = f"{'  ' * (_list_level(block) - 1)}- {text}{marker}"
     elif kind == "table":

@@ -239,7 +239,7 @@ def book_overrides(book_path) -> dict:
     data = yaml.safe_load(override_path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{override_path} must contain a mapping")
-    allowed = {"translation", "quality", "budget", "extraction"}
+    allowed = {"translation", "quality", "budget", "extraction", "export"}
     for key in data:
         if key not in allowed:
             raise ValueError(f"Book override key '{key}' is not allowed")
