@@ -15,6 +15,7 @@ Findings are dicts ``{"severity", "problem", "fix"}`` with severity in
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -29,35 +30,62 @@ _RX_CACHE: dict[str, re.Pattern] = {}
 _SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 _SUB = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-")
 
+# Decimal/thousands marks used by Arabic-script locales: "1٫5" is 1.5.
+_SEPARATORS = str.maketrans({"\u066b": ".", "\u066c": ",", "\u060c": ","})
+
 # Universal gas symbols whose trailing subscript "2" OCR often splits off
 # (PaCO2 -> "PaCO" + "2"). Chemistry is not language-specific, so kept in code.
-GAS_SUBSCRIPT = re.compile(r"(?:PaCO|PaO|SpO|SaO|ScvO|EtCO|ETCO|CO|O|N|H)2", re.I)
+_GAS_NAME = r"(?:PaCO|PaO|SpO|SaO|ScvO|EtCO|ETCO|CO|O|N|H)"
+GAS_SUBSCRIPT = re.compile(_GAS_NAME + r"2", re.I)
+_GAS_SPLIT = re.compile(r"(" + _GAS_NAME + r")\s+2(?!\d)", re.I)
+_GAS_FUSED = re.compile(r"(" + _GAS_NAME + r")2(?!\d)", re.I)
 
-_NUM = re.compile(r"(?<![\w.,])[-+]?\d+(?:[.,\u202f\u00a0 ]\d{3})*(?:[.,]\d+)?(?![\w])")
+# A number is not started inside a Latin word/identifier ("PaCO2", "B12"),
+# but it may be followed by its unit ("10mg") or sit next to Han characters
+# ("给予12 mg").  Unicode digits are folded to ASCII first.
+_NUM = re.compile(
+    r"(?<![A-Za-z_.])[-+±]?\d+(?:[.,\u202f\u00a0\u2009 ]\d{3})*(?:[.,]\d+)?(?!\d)"
+)
+
+
+def _ascii_digits(text: str) -> str:
+    """Fold any Unicode decimal digits (Arabic-Indic, Persian, Devanagari, ...) to ASCII."""
+    out = []
+    for ch in text or "":
+        if not ch.isascii() and ch.isdigit():
+            try:
+                out.append(str(unicodedata.digit(ch)))
+                continue
+            except (TypeError, ValueError):
+                pass
+        out.append(ch)
+    return "".join(out)
 
 
 def _normalize_text(text: str) -> str:
-    """Superscript/subscript digits and dash/± variants -> plain ASCII."""
+    """Superscript/subscript digits, Unicode digits, separators and dash variants -> plain ASCII."""
     return (
-        (text or "")
+        _ascii_digits(text or "")
         .translate(_SUP)
         .translate(_SUB)
+        .translate(_SEPARATORS)
         .replace("−", "-")
         .replace("–", "-")
         .replace("—", "-")
-        .replace("±", "+")
     )
 
 
 def _canonical(s: str) -> str:
     """Canonical numeric value string: decimal comma/dot and thousands
     separators resolved, leading/trailing zeros stripped, sign kept only if
-    negative."""
+    negative (or "±", which is a distinct meaning and stays visible)."""
     s = _normalize_text(s)
     sign = ""
-    if s[:1] in "+-":
+    if s[:1] in "+-±":
         if s[0] == "-":
             sign = "-"
+        elif s[0] == "±":
+            sign = "±"
         s = s[1:]
     s = re.sub(r"[\u202f\u00a0\u2009 ]", "", s)
     comma = s.count(",")
@@ -68,24 +96,19 @@ def _canonical(s: str) -> str:
             s = s.replace(".", "").replace(",", ".")
         else:
             s = s.replace(",", "")
-    elif comma:
-        if comma > 1:
-            s = s.replace(",", "")
+    elif comma or dot:
+        sep = "," if comma else "."
+        if comma + dot > 1:
+            s = s.replace(sep, "")   # "1.234.567" -> 1234567
         else:
-            i, f = s.split(",", 1)
-            if len(f) == 3 and i.lstrip("0"):
-                s = i + f            # "1,000" -> 1000
+            i, f = s.split(sep, 1)
+            # Only an all-zero group is unambiguous thousands ("1,000" -> 1000).
+            # "1.234" is ambiguous (1.234 or 1234): keep the decimal reading so
+            # a decimal<->integer change cannot pass silently.
+            if len(f) == 3 and f == "000" and i.lstrip("0"):
+                s = i + f
             else:
-                s = i + "." + f      # "1,5" -> 1.5
-    elif dot:
-        if dot > 1:
-            s = s.replace(".", "")
-        else:
-            i, f = s.split(".", 1)
-            if len(f) == 3 and i.lstrip("0"):
-                s = i + f            # "1.000" -> 1000
-            else:
-                s = i + "." + f      # "0.005", "1.5" -> decimal
+                s = i + "." + f      # "1,5" -> 1.5, "1.234" -> 1.234
     if "." in s:
         i, f = s.split(".", 1)
         f = f.rstrip("0")
@@ -174,13 +197,15 @@ _UNIT_GROUP = {
 }
 _CONFUSABLE = {
     frozenset({"mg", "mcg"}),
+    frozenset({"g", "mg"}),          # 12 g -> 12 mg is a thousandfold error
+    frozenset({"g", "mcg"}),
     frozenset({"ml", "l"}),
     frozenset({"mmhg", "kpa"}),
 }
-_CRITICAL_UNITS = {"mg", "mcg", "ml", "l", "mmhg", "kpa"}
+_CRITICAL_UNITS = {"mg", "mcg", "g", "ml", "l", "mmhg", "kpa"}
 _UNIT_WORD = r"(?:mcg|µg|μg|ug|mg|mmhg|ml|kpa|grams|gram|litres|liters|litre|liter|l|g)"
 _DOSE_RE = re.compile(
-    rf"(?<![\w.,])([-+]?\d+(?:[.,\u202f\u00a0 ]\d{3})*(?:[.,]\d+)?)\s*({_UNIT_WORD})\b",
+    rf"(?<![A-Za-z_.])([-+±]?\d+(?:[.,\u202f\u00a0 ]\d{{3}})*(?:[.,]\d+)?)\s*({_UNIT_WORD})(?![A-Za-z])",
     re.I,
 )
 
@@ -196,8 +221,14 @@ def _dosages(text: str) -> list[tuple[str, str]]:
     return out
 
 
+_LATIN = re.compile(r"[A-Za-z]")
+
+
 def _unit_check(src: str, draft: str, dft_n: Counter) -> list[dict]:
     out = []
+    # A draft written entirely in another script may spell the unit in that
+    # language ("ملغ", "毫克"); the Latin unit token cannot be expected there.
+    unit_words_expected = bool(_LATIN.search(draft))
     src_doses = _dosages(src)
     dft_doses = _dosages(draft)
     dft_units_for: dict[str, set] = {}
@@ -219,7 +250,7 @@ def _unit_check(src: str, draft: str, dft_n: Counter) -> list[dict]:
         if u in _CRITICAL_UNITS and u not in du and not any(
             frozenset((u, v)) in _CONFUSABLE for v in du
         ):
-            if n in dft_n:
+            if n in dft_n and unit_words_expected:
                 out.append({
                     "severity": "high",
                     "problem": f"dosage unit lost for number {n}: expected {u}",
@@ -228,13 +259,31 @@ def _unit_check(src: str, draft: str, dft_n: Counter) -> list[dict]:
     return out
 
 
-def _duplicated_sentences(text: str) -> list[str]:
+def _gas_allowance(src: str, draft: str) -> int:
+    """How many ``PaCO 2`` -> ``PaCO2`` split/fused pairs the draft really preserves.
+
+    Only those matched pairs justify dropping one "2" from the missing-number
+    count; an unrelated fused gas symbol must not hide an omitted dose.
+    """
+    split = Counter(m.group(1).casefold() for m in _GAS_SPLIT.finditer(_normalize_text(src)))
+    fused = Counter(m.group(1).casefold() for m in _GAS_FUSED.finditer(_normalize_text(draft)))
+    return sum((split & fused).values())
+
+
+def _sentence_counts(text: str) -> dict[str, int]:
     parts = [p.strip().casefold() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()]
     seen: dict[str, int] = {}
     for p in parts:
         if len(p.split()) >= 4:
             seen[p] = seen.get(p, 0) + 1
-    return [p for p, c in seen.items() if c > 1]
+    return seen
+
+
+def _duplicated_sentences(text: str, src_text: str = "") -> list[str]:
+    """Sentences repeated more often than the source itself repeats them."""
+    dft = _sentence_counts(text)
+    allowed = max(_sentence_counts(src_text).values(), default=1)
+    return [p for p, c in dft.items() if c > allowed]
 
 
 _FOOTNOTE = re.compile(r"\[\^?\d+\]|\^\[\d+\]|\^\d+")
@@ -266,17 +315,50 @@ _URL = re.compile(r"https?://[^\s)\]\"']+|www\.[^\s)\]\"']+")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
+def _token_counts(text: str, rx: re.Pattern) -> Counter:
+    return Counter(t for t in (x.rstrip(".,;:!?") for x in rx.findall(text or "")) if t)
+
+
 def _url_check(src: str, draft: str) -> list[dict]:
+    """Compare exact URL/email tokens, never a substring test: a changed host
+    ("example.com.evil.com") must not count as preserved."""
     out = []
-    for url in _URL.findall(src):
-        url = url.rstrip(".,;:!?")
-        if url and url not in draft:
-            out.append({"severity": "high", "problem": f"URL not preserved: {url}", "fix": "keep the URL verbatim"})
-    for em in _EMAIL.findall(src):
-        em = em.rstrip(".,;:!?")
-        if em and em not in draft:
-            out.append({"severity": "high", "problem": f"email not preserved: {em}", "fix": "keep the email verbatim"})
+    for url in sorted((_token_counts(src, _URL) - _token_counts(draft, _URL))):
+        out.append({"severity": "high", "problem": f"URL not preserved: {url}", "fix": "keep the URL verbatim"})
+    for em in sorted((_token_counts(src, _EMAIL) - _token_counts(draft, _EMAIL))):
+        out.append({"severity": "high", "problem": f"email not preserved: {em}", "fix": "keep the email verbatim"})
     return out
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+")
+_COMPACT_LANGS = {"zh", "ja", "ko", "yue"}      # script is many meanings per character
+
+
+def _negation_flags(text: str, neg_rx: re.Pattern, not_neg_rx: re.Pattern | None) -> list[bool]:
+    """Negation presence per sentence/clause, so scope is compared, not a block-wide boolean."""
+    segments = [s for s in _SENTENCE_SPLIT.split(text or "") if s.strip()]
+    if not segments:
+        segments = [text or ""]
+    flags = []
+    for seg in segments:
+        plain = not_neg_rx.sub(" ", seg) if not_neg_rx else seg
+        flags.append(bool(neg_rx.search(plain)))
+    return flags
+
+
+def _compact_script(text: str) -> bool:
+    chars = [c for c in (text or "") if not c.isspace()]
+    if not chars:
+        return False
+    cjk = sum(1 for c in chars
+              if "\u2e80" <= c <= "\u9fff" or "\u3040" <= c <= "\u30ff"
+              or "\uac00" <= c <= "\ud7af")
+    return cjk >= 0.3 * len(chars)
+
+
+def _length_ratio_applies(src: str, draft: str, tgt_lang: str) -> bool:
+    """Character counts are not comparable to/from compact scripts (en 204 chars -> zh 48)."""
+    return not (pack_code(tgt_lang) in _COMPACT_LANGS or _compact_script(src) or _compact_script(draft))
 
 
 # --- public API ------------------------------------------------------------
@@ -296,21 +378,23 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
                  "fix": "translate this block"}]
     draft = str(text)
 
-    # 2. too short (ratio per target pack)
+    # 2. too short (ratio per target pack; disabled into/from compact scripts)
     ratio = tgt_pack.get("short_ratio", 0.45)
-    if len(src) > 150 and len(draft) < ratio * len(src):
+    if len(src) > 150 and len(draft) < ratio * len(src) and _length_ratio_applies(src, draft, tgt_lang):
         out.append({"severity": "high",
                     "problem": "translation much shorter than source (possible omission)",
                     "fix": "translate the full block"})
 
-    # 3. numbers (multiset, with gas-subscript "2" allowance)
+    # 3. numbers (multiset, with a capped gas-subscript "2" allowance)
     src_n = numbers(src)
     dft_n = numbers(draft)
     missing = src_n - dft_n
     added = dft_n - src_n
     if missing or added:
-        gas = len(GAS_SUBSCRIPT.findall(_normalize_text(draft)))
-        missing = missing - Counter({"2": gas})
+        if missing.get("2"):
+            allowance = min(missing["2"], _gas_allowance(src, draft))
+            if allowance:
+                missing = missing - Counter({"2": allowance})
     if missing:
         out.append({"severity": "high",
                     "problem": "numbers in source not found in translation: " + ", ".join(sorted(missing)),
@@ -320,20 +404,27 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
                     "problem": "numbers in translation not in source: " + ", ".join(sorted(added)),
                     "fix": "do not add or change numbers"})
 
-    # 4. negation
+    # 4. negation, compared per sentence/clause so a moved or dropped
+    #    prohibition cannot hide behind one negation elsewhere in the block
     src_neg_rx = _rx(src_pack.get("negation"))
     tgt_neg_rx = _rx(tgt_pack.get("negation"))
     if src_neg_rx and tgt_neg_rx:
-        plain = src
         not_neg_rx = _rx(src_pack.get("not_negation"))
-        if not_neg_rx:
-            plain = not_neg_rx.sub(" ", plain)
-        src_neg = bool(src_neg_rx.search(plain))
-        dft_neg = bool(tgt_neg_rx.search(draft))
-        if src_neg and not dft_neg:
+        src_flags = _negation_flags(src, src_neg_rx, not_neg_rx)
+        dft_flags = _negation_flags(draft, tgt_neg_rx, None)
+        if len(src_flags) == len(dft_flags):
+            missing = sum(1 for a, b in zip(src_flags, dft_flags) if a and not b)
+            added = sum(1 for a, b in zip(src_flags, dft_flags) if b and not a)
+        else:
+            missing = max(0, sum(src_flags) - sum(dft_flags))
+            added = max(0, sum(dft_flags) - sum(src_flags))
+        if missing and added:
+            out.append({"severity": "critical", "problem": "negation moved to another sentence or clause",
+                        "fix": "keep each prohibition on the same statement as the source"})
+        elif missing:
             out.append({"severity": "critical", "problem": "negation missing",
                         "fix": "preserve the negative / prohibition wording"})
-        elif dft_neg and not src_neg:
+        elif added:
             soft_rx = _rx(src_pack.get("soft_negation"))
             if not (soft_rx and soft_rx.search(src)):
                 out.append({"severity": "high", "problem": "negation added",
@@ -380,8 +471,8 @@ def check_block(block: dict, text: str | None, *, src_lang: str = "en", tgt_lang
     # 10. units / dosage
     out.extend(_unit_check(src, draft, dft_n))
 
-    # 10. duplicated sentence
-    if _duplicated_sentences(draft):
+    # 10. duplicated sentence (only repetitions the source does not have)
+    if _duplicated_sentences(draft, src):
         out.append({"severity": "medium", "problem": "duplicated sentence in translation",
                     "fix": "remove the duplicated sentence"})
 
