@@ -13,6 +13,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Layout checks and reports during export.
 - Obsidian, Markdown, DOCX, PDF, EPUB, HTML, and TXT export, including book or chapter splits and bilingual output.
 - Review, retry, status, language audit, coverage, merge, and local dashboard commands.
+- Beginner-friendly use: a `books` folder (books are found by file name), `tab open` to open the result folder,
+  `Open-TAB.cmd` (a ready TAB window on Windows), plain-language `tab plan` and `tab doctor`.
+- Documentation for complete beginners: illustrated guide from installing an AI tool to opening the result,
+  AI tool install guide from official sources, troubleshooting by exact message, generated settings reference,
+  colour flowcharts, Indonesian quick guide, and tests that keep the documentation in sync with the program.
 - CLI adapters and HTTP provider kinds, including local Ollama.
 - Local-by-default document transfer and telemetry settings; explicit cloud-transfer setting.
 - OCR clean-up (model loops and chatter removed and reported) and an opt-in visual layout check (`export.visual_check`).

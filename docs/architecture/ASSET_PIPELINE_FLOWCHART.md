@@ -1,43 +1,38 @@
-# Asset pipeline: planned TAB work and legacy comparison
+# Pictures and tables
 
-Figures, tables-as-images, and OCR are **PLANNED** for TAB; they are not implemented in the checked-in TAB code. The comparison lane records the audited V17 behavior only, including its limitations. The planned lane is a target, not a claim about current capability.
+How TAB keeps the pictures and tables of a book next to the right text. All of this runs on your computer; only
+the optional **vision** checker uses an AI (and only when you set a `vision` route).
 
 ```mermaid
-flowchart LR
-    subgraph TAB["TAB asset work - PLANNED"]
-        A["PLANNED: book pages and embedded assets"]
-        A --> B["PLANNED: detect figures and table regions"]
-        B --> C["PLANNED: OCR scanned page images"]
-        C --> D["PLANNED: preserve page order, captions and asset links"]
-        D --> E["PLANNED: translate surrounding text and captions"]
-        E --> F["PLANNED: validate table structure and asset coverage"]
-        F --> G["PLANNED: export Markdown with resolved assets"]
-    end
-    subgraph LEGACY["LEGACY V17 behavior from audit"]
-        H["PDF or EPUB extracted to book.json"]
-        H --> I["PDF reading-order repair before translation"]
-        I --> J["Local OCR only for eligible page_image blocks"]
-        J --> K["If Ollama unreachable, log and continue with image"]
-        K --> L["Audit may run pagecrop, figsplit and tabel_lepas"]
-        L --> M["Figure retrofit and table crops"]
-        M --> N["Visual table judgment or rebuild; cached checks"]
-        N --> O["Export assets alongside notes"]
-    end
-    classDef ai fill:#5b2a86,color:#fff;
-    classDef det fill:#1f4e5f,color:#fff;
-    class J,N ai;
-    class H,I,K,L,M,O det;
+flowchart TD
+    A["📖 Book file"]:::io --> B["🧹 Extract text<br/>extraction.py · text_repair.py<br/>pdf_repair.py · watermark.py"]:::local
+    A --> C["🖼️ Cut out pictures and tables<br/>assets.py<br/>rendered from the page, so labels and arrows stay"]:::local
+    B -- "page has no text<br/>(scanned)" --> O["🔎 OCR with a local vision model<br/>ocr.py · Ollama on 127.0.0.1"]:::ai
+    O --> B
+    C --> D["🧩 Whole-page scans: split into single pictures,<br/>remove headers and page numbers<br/>figure_repair.py"]:::local
+    D --> E["🔍 Crop checks<br/>duplicate · blank · strip · cut off<br/>crop_team.py"]:::check
+    E -. "optional vision route" .-> V["🤖 Vision checker looks at contact sheets"]:::ai
+    V -.-> E
+    E --> F["🔗 Link each picture to its caption<br/>and to the paragraph it follows"]:::local
+    B --> T["🤖 Text and captions translated and checked"]:::ai
+    F --> X["📦 Export: picture placed after its paragraph,<br/>caption translated; excluded crops skipped"]:::io
+    T --> X
+    X --> L["📐 Layout checks on the notes<br/>layout_team.py · layout_visual.py<br/>(word count must stay identical)"]:::check
+
+    classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
+    classDef local fill:#6e7781,stroke:#424a53,color:#fff
+    classDef ai fill:#8250df,stroke:#512a97,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
 ```
 
-| Node | Code (file:function) | AI or deterministic | Costs tokens? |
-|---|---|---|---|
-| TAB asset detection and OCR | Not implemented in this snapshot | Planned | Not applicable |
-| TAB page order, captions and asset links | Not implemented in this snapshot | Planned | Not applicable |
-| TAB table validation and asset-aware export | Not implemented in this snapshot | Planned | Not applicable |
-| Legacy extraction and PDF reading-order repair | `msb/extract.py:extract`, `msb/rejoin.py:run` (legacy audit refs `msb.py:164-180`) | Deterministic | No |
-| Legacy eligible-page OCR | `msb.py:cmd_run` OCR stage (legacy audit refs `msb.py:118-153`) | AI, local Ollama | Yes, local inference |
-| Legacy OCR unavailable behavior | `msb.py:cmd_run` OCR stage | Deterministic fallback: log and leave page as image | No extra call |
-| Legacy pagecrop, figsplit and table rebuild | `msb.py:cmd_audit`, `msb/pagecrop.py`, `msb/figsplit.py`, `msb/tabel_lepas.py` | Deterministic image/layout operations | No |
-| Legacy figure retrofit and table crops | `msb/figures.py`, `msb/tim_crop.py` | Mostly deterministic asset work | No |
-| Legacy visual table check/rebuild | `msb/visual.py:check_table` | AI vision plus deterministic word checks | Yes |
-| Legacy asset export | `msb/export.py:export_book` | Deterministic | No |
+| Step | Code | AI? |
+|---|---|---|
+| Picture and table crops, caption links, de-duplication | `assets.py` | no |
+| Whole-page scan splitting | `figure_repair.py:repair_assets` | no |
+| Crop checks and fixes (crops grow or shrink; originals are never overwritten) | `crop_team.py:run_crop_team` | optional `vision` role |
+| OCR of scanned pages | `ocr.py` (loopback model server only) | local vision model |
+| Layout checks and safe fixes | `layout_team.py`, `layout_visual.py` | optional `layout` role |
+
+**Not used automatically yet** (code and tests exist, see the
+[feature parity matrix](../audit/FEATURE_PARITY_MATRIX.md)): rebuilding broken tables from the PDF
+(`tables.py`) and the second-engine OCR cross-check and text-inside-pictures box (`ocr_quality.py`).

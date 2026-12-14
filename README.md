@@ -37,6 +37,48 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
   <img src="docs/images/06-dashboard.png" alt="The local progress page" width="45%">
 </p>
 
+## How it works
+
+```mermaid
+flowchart LR
+    A["📖 <b>Your book</b><br/>PDF · EPUB · Word<br/>HTML · Markdown · TXT"]:::io
+    B["🧹 <b>Read &amp; tidy</b><br/>columns, tables, pictures<br/>page stamps removed"]:::step
+    C["✂️ <b>Split</b><br/>into small pieces"]:::step
+    D["🤖 <b>Translate</b><br/>with your AI tool"]:::ai
+    E{"🔍 <b>Check</b><br/>rules + AI checkers"}:::check
+    F["🛠️ <b>Repair</b><br/>only what is wrong"]:::ai
+    G["🙋 <b>You decide</b><br/>tab review"]:::human
+    H["✅ <b>Verified</b>"]:::ok
+    I["📦 <b>Export</b><br/>Word · PDF · EPUB<br/>HTML · Obsidian"]:::io
+    J["📊 <b>Coverage</b><br/>proof nothing is missing"]:::ok
+
+    A --> B --> C --> D --> E
+    E -- "OK" --> H
+    E -- "problem" --> F --> E
+    E -- "still unsure<br/>after 2 repairs" --> G --> H
+    H --> I --> J
+
+    classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
+    classDef step fill:#6e7781,stroke:#424a53,color:#fff
+    classDef ai fill:#8250df,stroke:#512a97,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
+    classDef human fill:#cf222e,stroke:#82071e,color:#fff
+    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
+```
+
+1. **Read and tidy.** TAB reads the book on your computer and repairs the layout: two-column pages, sentences
+   broken across pages, lists, tables and pictures. Lines printed on every page ("Downloaded from…") are removed.
+2. **Translate.** The book is cut into small pieces and each one goes to the AI tool you chose.
+3. **Check.** Every piece is checked by fixed rules (same numbers and units, no lost "do not", "at least", links)
+   **and** by one or two AI checkers, ideally from another company. If they disagree, a judge AI decides.
+4. **Repair.** Only the wrong parts are sent back to be fixed, then checked again. If a problem is still there
+   after two repairs, TAB stops that piece and asks **you**, instead of guessing.
+5. **Export.** The verified book is written in the formats you want, and `tab coverage` proves that every sentence
+   of the original was translated.
+
+Everything is saved as it happens: you can stop at any moment and continue later with `tab resume`.
+The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/architecture](docs/architecture/END_TO_END_FLOWCHART.md).
+
 ## Why TAB
 
 - **Checked, not just translated.** Every piece passes automatic checks (numbers, units, "do not", "at least / at

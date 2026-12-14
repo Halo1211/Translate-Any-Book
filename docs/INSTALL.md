@@ -50,7 +50,7 @@ The installer:
 1. finds Python 3.10+;
 2. creates a private Python environment (`.venv`) in the TAB folder;
 3. installs TAB and its libraries into it;
-4. creates the `tab` command (`tab.cmd` on Windows, `./tab` on macOS/Linux);
+4. creates the `tab` command (`tab.cmd` on Windows, `./tab` on macOS/Linux) and, on Windows, **`Open-TAB.cmd`**: double-click it to open a window where `tab` works;
 5. runs `tab doctor` to check your computer and AI tools;
 6. offers to start the setup wizard (`tab setup`).
 
@@ -70,13 +70,25 @@ The installers are safe to run again. A damaged `.venv` is renamed to `.venv.bro
 
 ## 3. Using the `tab` command
 
-Open a terminal **in the TAB folder**:
+- Windows: **double-click `Open-TAB.cmd`** in the TAB folder and type commands such as `tab doctor` there.
+  In PowerShell (opened in the TAB folder) type `.\tab doctor` instead.
+- macOS/Linux: open a terminal in the TAB folder and type `./tab doctor`.
 
-- Windows: `tab doctor` (this runs `tab.cmd`). In PowerShell you may need `.\tab doctor`.
-- macOS/Linux: `./tab doctor`.
+![The TAB window opened by Open-TAB.cmd](images/00-open-tab.png)
 
 If `tab` is not found, use the always-available fallback from the TAB folder:
 `.venv\Scripts\python -m translate_any_book doctor` (Windows) or `.venv/bin/python -m translate_any_book doctor`.
+
+## What is in the TAB folder
+
+| Folder or file | What it is |
+|---|---|
+| `books/` | **put your books here**; `tab plan "My Book.pdf"` finds them by name |
+| `workspace/output/<book title>/` | **your translated books** (`formats/` holds Word, PDF, EPUB, HTML…); `tab open` opens it |
+| `workspace/` (rest) | the job database and work files, so translations can be resumed |
+| `settings.yaml` | your choices from `tab setup` |
+| `Open-TAB.cmd`, `tab.cmd`, `tab` | starters for the `tab` command |
+| `.venv/` | TAB's private Python environment |
 
 ## Updating
 
@@ -89,5 +101,5 @@ Download the new ZIP (or run `git pull`) into the same folder, then run the inst
 |---|---|
 | `powershell -ExecutionPolicy Bypass -File uninstall.ps1` | `sh uninstall.sh` |
 
-The uninstaller removes only `.venv` and the `tab` command. **It never deletes** `settings.yaml`, `workspace/`, your
+The uninstaller removes only `.venv` and the starters (`tab`, `tab.cmd`, `Open-TAB.cmd`). **It never deletes** `settings.yaml`, `workspace/`, your
 books or your translations; delete the folder yourself if you want those gone too.

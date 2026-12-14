@@ -1,5 +1,7 @@
 # Review tribunal rules
 
+Colours: 🟪 AI · 🟨 checks and decisions · 🟥 your decision · 🟩 done · ⬜ bookkeeping.
+
 Each chunk is checked deterministically and then sent to one or two independent reviewers. Reviewers do not see each other's verdicts. If a judge is configured and reviewer findings exist, the judge classifies findings; deterministic critical/high findings cannot be dismissed. Otherwise TAB applies its policy rules and either passes, repairs, or blocks the chunk for a person.
 
 ```mermaid
@@ -34,10 +36,16 @@ flowchart TD
     REVIEW --> CHOOSE{"Human chooses"}
     CHOOSE -- "Approve" --> APPROVED["Mark chunk approved"]
     CHOOSE -- "Retry" --> RETRY["Reset repair count; return chunk to translated"]
-    classDef ai fill:#5b2a86,color:#fff;
-    classDef det fill:#1f4e5f,color:#fff;
-    class C,F,N ai;
-    class A,B,D,E,G,H,I,K,L,M,O,P,REP,DIS,HUM,PASS,BLOCK,REVIEW,CHOOSE,APPROVED,RETRY det;
+    classDef ai fill:#8250df,stroke:#512a97,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
+    classDef human fill:#cf222e,stroke:#82071e,color:#fff
+    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
+    classDef local fill:#6e7781,stroke:#424a53,color:#fff
+    class C,F,N ai
+    class B,D,E,G,K,L,M check
+    class HUM,BLOCK,REVIEW,CHOOSE human
+    class PASS,APPROVED,DIS ok
+    class A,H,I,REP,O,RETRY local
 ```
 
 | Node | Code (file:function) | AI or deterministic | Costs tokens? |

@@ -1,83 +1,97 @@
-# Translate Any Book end-to-end flow
+# How TAB works, end to end
 
-This is the current TAB flow represented by the checked-in implementation. Installation and the setup wizard are boundaries only in this snapshot: the package metadata and wizard module are not present here. The runtime translates text blocks, checks them, routes review decisions, and exports Markdown.
+Colours: 🟦 your files · ⬜ work on your computer (no AI) · 🟪 AI · 🟨 checks · 🟥 your decision · 🟩 done.
+Simple overview: [README](../../README.md#how-it-works). Other diagrams:
+[review tribunal](REVIEW_TRIBUNAL_FLOWCHART.md) · [agent routing](AGENT_ROUTING_FLOWCHART.md) ·
+[pictures](ASSET_PIPELINE_FLOWCHART.md) · [state and recovery](STATE_AND_RECOVERY.md).
+
+## 1. From setup to a plan (no AI used)
 
 ```mermaid
 flowchart TD
-    A["Install TAB package"] --> B["tab setup command"]
-    B --> C["Setup wizard handoff; wizard implementation not in snapshot"]
-    C --> D["Configure language, profile, providers and role routes"]
-    D --> E["tab config validate --for-run"]
-    E --> F{"Required routes valid and primary-route privacy allowed"}
-    F -- "No" --> G["Fix settings; do not start"]
-    G --> D
-    F -- "Yes" --> H["tab plan: extract blocks, plan chunks, estimate calls"]
-    H --> I["tab start: revalidate settings and create or reuse job"]
-    I --> J{"Confirm estimated budget before start"}
-    J -- "No" --> K["Return without starting"]
-    J -- "Yes" --> L["Acquire exclusive lease; mark job running"]
-    L --> M["Pick pending or recoverable chunks"]
-    M --> N["Translator AI creates translations"]
-    N --> O["Deterministic checks: missing text, numbers, tables, length and markup"]
-    O --> P["Reviewer 1 and optional reviewer 2 run independently"]
-    P --> Q{"No deterministic or reviewer findings"}
-    Q -- "Yes" --> R["Mark chunk passed"]
-    Q -- "No" --> S{"Judge configured and any reviewer finding"}
-    S -- "Yes" --> T["Judge assigns repair, dismiss or human"]
-    S -- "No" --> U["Policy: low severity noted; other findings sent to repair"]
-    T --> V{"Actionable repair findings"}
-    U --> V
-    V -- "Yes, under repair limit" --> W["Targeted translator repair of affected blocks"]
-    W --> O
-    V -- "No repair and no human" --> R
-    V -- "Human needed or repair limit reached" --> X["Mark chunk blocked"]
-    X --> Y["tab review shows source, draft and findings"]
-    Y --> Z{"Human action"}
-    Z -- "tab approve" --> AA["Mark chunk approved"]
-    Z -- "tab retry" --> AB["Reset repairs and return chunk to translated"]
-    AB --> AC["tab resume"]
-    AC --> L
-    AA --> AC
-    R --> AD
-    AD --> AE{"All chunks passed or approved"}
-    AE -- "Yes" --> AF["Job state translated"]
-    AE -- "No; blocked chunks" --> AG["Job state needs_human"]
-    AE -- "No; work remains" --> AH["Job state partial"]
-    L -. "tab pause or dashboard pause" .-> AI["pause_requested, then paused at scheduler boundary"]
-    L -. "tab cancel" .-> AJ["cancel_requested, then cancelled"]
-    L -. "Call-count or USD budget cap" .-> AK["Pause worker; preserve completed work"]
-    AI --> AC
-    AK --> AL["tab resume after budget/config decision"]
-    AL --> L
-    AF --> AM{"Whole-book export gate"}
-    AG --> AM
-    AH --> AM
-    AM -- "Every chunk done or allow-unverified" --> AN["Write into staging directory"]
-    AM -- "Gate fails" --> AO["Resolve via tab review/retry, or explicitly allow unverified"]
-    AO --> AM
-    AN --> AP["Replace previous output and staging with os.replace"]
-    AP --> AQ["Markdown / Obsidian export"]
-    classDef ai fill:#5b2a86,color:#fff;
-    classDef det fill:#1f4e5f,color:#fff;
-    class N,P,T,W ai;
-    class A,B,C,D,E,F,G,H,I,J,K,L,M,O,Q,R,S,U,V,X,Y,Z,AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ det;
+    S1["⚙️ <b>tab setup</b><br/>language · AI tools · roles · privacy"]:::local
+    S2{"🔒 Settings valid?<br/>online AI allowed<br/>for every role and fallback?"}:::check
+    S3["Fix settings<br/>tab doctor · tab config explain"]:::human
+    P1["📖 <b>tab plan</b> book<br/>looked up in the books folder"]:::io
+    P2["🧹 Extract and tidy<br/>columns · broken sentences · tables<br/>pictures · page stamps"]:::local
+    P3["✂️ Split into pieces<br/>estimate AI requests"]:::local
+    P4["📋 Plan shown<br/>nothing sent anywhere"]:::ok
+
+    S1 --> S2
+    S2 -- "no" --> S3 --> S1
+    S2 -- "yes" --> P1 --> P2 --> P3 --> P4
+
+    classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
+    classDef local fill:#6e7781,stroke:#424a53,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
+    classDef human fill:#cf222e,stroke:#82071e,color:#fff
+    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
 ```
 
-| Node | Code (file:function) | AI or deterministic | Costs tokens? |
-|---|---|---|---|
-| Install package | Not present in this snapshot | Planned / external | No |
-| `tab setup` handoff | `cli.py:cmd_setup` → `.wizard.run_wizard` (wizard module absent) | CLI handoff; implementation unavailable here | Not established |
-| Configure and validate for run | `config.py:load`, `config.py:validate` | Deterministic | No |
-| Privacy gate | `config.py:validate(for_run=True)`, `providers.py:is_local_kind` | Deterministic; checks primary routes for required roles and judge, not fallback routes | No |
-| Plan and estimate | `cli.py:cmd_plan`, `cli.py:_prepare`, `pipeline.py:plan_chunks`, `pipeline.py:estimate` | Deterministic; plan explicitly makes no AI calls; extraction implementation is absent from this snapshot | No |
-| Start, confirmation, job creation | `cli.py:cmd_start`, `ledger.py:create_job` | Deterministic | No |
-| Lease and scheduler | `pipeline.py:Engine.run`, `ledger.py:acquire_lease`, `ledger.py:renew_lease` | Deterministic | No |
-| Translation | `pipeline.py:Engine._translate`, `prompts.py:translate` | AI | Yes |
-| Deterministic checks | `pipeline.py:Engine.process_chunk`, `checks.py:check_chunk` | Deterministic | No |
-| Independent reviewers | `pipeline.py:Engine.process_chunk`, `prompts.py:review` | AI | Yes |
-| Judge and verdict handling | `pipeline.py:Engine.process_chunk`, `prompts.py:judge` | AI judge plus deterministic policy | Yes, when configured and called |
-| Targeted repair loop | `pipeline.py:Engine.process_chunk`, `prompts.py:repair` | AI repair plus deterministic routing | Yes |
-| Human review, approve and retry | `cli.py:cmd_review`, `cli.py:cmd_approve`, `cli.py:cmd_retry` | Human plus deterministic state updates | No |
-| Pause, resume, cancel and dashboard controls | `cli.py:cmd_pause`, `cli.py:cmd_resume`, `cli.py:cmd_cancel`, `dashboard.py:DashboardHandler.do_POST` | Deterministic | No |
-| Runtime budget pause | `pipeline.py:Engine._budget_gate`, `pipeline.py:Engine.call` | Deterministic | No |
-| Whole-book gate and atomic export | `pipeline.py:export_job`, `cli.py:cmd_export` | Deterministic | No |
+## 2. Translating one piece
+
+```mermaid
+flowchart TD
+    T0["▶️ <b>tab start</b> / <b>tab resume</b><br/>takes the job lock, so only one window works on it"]:::local
+    T1["🤖 <b>Translator</b> AI"]:::ai
+    C1["📏 <b>Rule checks</b><br/>numbers · units · doses<br/>negations · at least / at most<br/>links · tables · length"]:::check
+    C2["🧐 <b>Checker 1</b> AI"]:::ai
+    C3["🧐 <b>Checker 2</b> AI<br/>optional, other company"]:::ai
+    Q{"Any problem?"}:::check
+    J["⚖️ <b>Judge</b> AI<br/>repair · dismiss · ask human"]:::ai
+    R{"Repairs used<br/>&lt; 2 ?"}:::check
+    F["🛠️ <b>Repair</b><br/>only the affected sentences"]:::ai
+    OK["✅ <b>Verified</b>"]:::ok
+    B["⛔ <b>Blocked</b><br/>waits for you"]:::human
+    H{"🙋 <b>tab review</b>"}:::human
+
+    T0 --> T1 --> C1 & C2 & C3 --> Q
+    Q -- "no" --> OK
+    Q -- "yes" --> J
+    J -- "dismiss" --> OK
+    J -- "repair" --> R
+    J -- "ask human" --> B
+    R -- "yes" --> F --> C1
+    R -- "no" --> B
+    B --> H
+    H -- "tab approve" --> OK
+    H -- "tab retry" --> F
+
+    classDef local fill:#6e7781,stroke:#424a53,color:#fff
+    classDef ai fill:#8250df,stroke:#512a97,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
+    classDef human fill:#cf222e,stroke:#82071e,color:#fff
+    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
+```
+
+Without a judge, low-severity findings are only noted and all others go to repair. Every result is written to the
+job database immediately, so nothing that is finished is ever done twice.
+
+## 3. Stopping, limits and the result
+
+```mermaid
+flowchart TD
+    W["🔄 Translating"]:::ai
+    P["⏸️ <b>Paused</b><br/>Ctrl+C · tab pause · dashboard<br/>budget limit · AI quota or login"]:::human
+    X["💥 Crash or power cut"]:::human
+    D{"All pieces verified<br/>or approved?"}:::check
+    N["🙋 <b>needs_human</b><br/>tab review"]:::human
+    E["📦 <b>tab export</b><br/>written to a staging folder,<br/>then swapped in at once"]:::io
+    O["📁 <b>workspace/output/&lt;title&gt;</b><br/>formats/ Word · PDF · EPUB · HTML<br/>Obsidian notes · pictures"]:::io
+    V["📊 <b>tab coverage</b><br/>extraction % · translation %"]:::ok
+    G["Draft export, clearly marked<br/>tab export --allow-unverified"]:::human
+
+    W -- "stop" --> P -- "tab resume" --> W
+    W -- "crash" --> X -- "tab resume<br/>(stale lock is taken over)" --> W
+    W -- "finished" --> D
+    D -- "yes" --> E --> O --> V
+    D -- "no" --> N
+    N -- "approve / retry" --> W
+    N -. "only if you ask" .-> G
+
+    classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
+    classDef ai fill:#8250df,stroke:#512a97,color:#fff
+    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
+    classDef human fill:#cf222e,stroke:#82071e,color:#fff
+    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
+```
