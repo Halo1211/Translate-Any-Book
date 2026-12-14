@@ -79,16 +79,26 @@
   id: "Perbaiki teks PDF yang terpotong di tengah kalimat karena kolom, gambar, atau pergantian halaman, supaya tiap kalimat diterjemahkan utuh dan sekali saja. Tidak ada teks yang dihapus."
   example: "false"
   default: "true"
-"extraction.ocr":
-  en: "Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama."
-  id: "Baca halaman hasil scan (gambar berisi teks) dengan model AI penglihatan yang berjalan di komputer ANDA lewat Ollama. Halaman tidak pernah keluar dari komputer Anda. Isi enabled: true dan nama modelnya, misalnya model DeepSeek-OCR atau Qwen-VL yang sudah dipasang di Ollama."
-  example: "{enabled: true, model: 'qwen2.5vl:7b'}"
-  default: "{enabled: false}"
-"extraction.ocr.enabled":
-  en: "Turn on reading of scanned pages with a local Ollama vision model. Off = scanned pages are listed as needing OCR and are not translated."
-  id: "Nyalakan pembacaan halaman scan dengan model penglihatan Ollama lokal. Mati = halaman scan hanya dicatat perlu OCR dan tidak diterjemahkan."
+"extraction.repair_continuations":
+  en: "Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged."
+  id: "Minta dua pemeriksa terpisah yang telah dikonfigurasi untuk memastikan sambungan kalimat PDF yang ambigu sebelum diterjemahkan. Keputusan disimpan berdasarkan teks sumber; jika dua pemeriksa tidak tersedia atau berbeda pendapat, teks dibiarkan tanpa perubahan."
   example: "true"
   default: "false"
+"extraction.ocr":
+  en: "Read scanned pages locally with MinerU, an Ollama vision model, or RapidOCR. TAB chooses from the installed engines when engine is auto. Pages never leave your computer."
+  id: "Baca halaman scan secara lokal dengan MinerU, model vision Ollama, atau RapidOCR. TAB memilih mesin yang tersedia jika engine bernilai auto. Halaman tidak pernah keluar dari komputer Anda."
+  example: "{enabled: true, engine: auto, model: 'qwen2.5vl:7b'}"
+  default: "{enabled: false, engine: auto}"
+"extraction.ocr.enabled":
+  en: "Turn on local OCR for scanned pages. Off = pages are listed as needing OCR and are not translated."
+  id: "Nyalakan OCR lokal untuk halaman scan. Mati = halaman hanya dicatat perlu OCR dan tidak diterjemahkan."
+  example: "true"
+  default: "false"
+"extraction.ocr.engine":
+  en: "Choose auto, MinerU, Ollama vision OCR, or RapidOCR. Auto uses the local GPU, installed engines, and available Ollama model to choose; missing optional engines fall back safely."
+  id: "Pilih auto, MinerU, OCR vision Ollama, atau RapidOCR. Auto memilih berdasarkan GPU lokal, mesin terpasang, dan model Ollama yang tersedia; mesin opsional yang tidak ada akan dilewati dengan aman."
+  example: "auto"
+  default: "auto"
 "extraction.ocr.endpoint":
   en: "Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost)."
   id: "Alamat Ollama lokal Anda. Demi privasi TAB hanya menerima alamat di komputer ini (127.0.0.1, localhost)."
@@ -104,6 +114,36 @@
   id: "Ketajaman saat halaman diubah menjadi gambar untuk OCR. Lebih tinggi membaca huruf kecil lebih baik tapi lebih lambat."
   example: "300"
   default: "200"
+"extraction.ocr.figure_text":
+  en: "Read labels and other visible text inside each exported figure with the configured local Ollama vision model. The original picture and its caption stay in the export."
+  id: "Baca label dan teks yang terlihat di dalam setiap gambar yang diekspor dengan model vision Ollama lokal yang dikonfigurasi. Gambar asli dan keterangannya tetap ada di hasil."
+  example: "true"
+  default: "false"
+"extraction.layout_detector":
+  en: "Use local DocLayout-YOLO to find figure and table boxes on PDF pages. It runs in a separate OCR Python environment; the older plugin detector remains a fallback."
+  id: "Gunakan DocLayout-YOLO lokal untuk menemukan kotak gambar dan tabel pada halaman PDF. Mesin berjalan di lingkungan Python OCR terpisah; detektor plugin lama tetap menjadi cadangan."
+  example: "{enabled: true, python: '.venv-ocr/Scripts/python.exe', device: auto, conf: 0.25}"
+  default: "{enabled: false, device: auto, conf: 0.25}"
+"extraction.layout_detector.enabled":
+  en: "Turn on the local DocLayout-YOLO subprocess detector for PDF figures and tables."
+  id: "Nyalakan detektor subprocess DocLayout-YOLO lokal untuk gambar dan tabel PDF."
+  example: "true"
+  default: "false"
+"extraction.layout_detector.python":
+  en: "Path to the Python interpreter in your OCR virtual environment. Leave empty to use .venv-ocr when present."
+  id: "Lokasi Python di lingkungan virtual OCR Anda. Kosongkan untuk memakai .venv-ocr jika tersedia."
+  example: ".venv-ocr/Scripts/python.exe"
+  default: "automatic"
+"extraction.layout_detector.device":
+  en: "Device used for layout detection: auto chooses CUDA when an 8 GB GPU is detected, otherwise CPU."
+  id: "Perangkat untuk deteksi tata letak: auto memilih CUDA jika GPU 8 GB terdeteksi, selain itu CPU."
+  example: "cuda"
+  default: "auto"
+"extraction.layout_detector.conf":
+  en: "Minimum confidence for a detected figure or table box. Lower values find more boxes but may add false positives."
+  id: "Keyakinan minimum untuk kotak gambar atau tabel yang terdeteksi. Nilai lebih rendah menemukan lebih banyak kotak tetapi dapat menambah deteksi keliru."
+  example: "0.25"
+  default: "0.25"
 "export.formats":
   en: "Which files you get when a book is finished. Pick any of: obsidian (notes vault), markdown, docx (Word), pdf, epub (e-reader), html (web page), txt."
   id: "File apa saja yang Anda dapat saat buku selesai. Pilih dari: obsidian (vault catatan), markdown, docx (Word), pdf, epub (e-reader), html (halaman web), txt."
@@ -139,6 +179,21 @@
   id: "Sorot dosis, frekuensi, dan angka bersatuan lainnya, serta tebalkan kata peringatan, supaya bagian penting mudah terlihat saat membaca."
   example: "false"
   default: "true"
+"export.audit_emphasis":
+  en: "After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit."
+  id: "Setelah penyorotan, periksa setiap catatan hasil ekspor untuk nilai ukuran yang belum disorot, termasuk sel tabel dan kotak info. Temuan ditulis dalam laporan tata letak; audit tidak mengubah teks."
+  example: "false"
+  default: "true"
+"export.figure_audit":
+  en: "Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept."
+  id: "Bandingkan keterangan gambar dan rujukan nomor gambar dari sumber dengan gambar yang benar-benar ditempatkan di catatan hasil ekspor. Setiap kekurangan dilaporkan; teks sumber tetap disimpan."
+  example: "false"
+  default: "true"
+"export.typography":
+  en: "Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words."
+  id: "Tambahkan judul bab, daftar isi lokal, serta tautan bab sebelumnya/berikutnya pada catatan hasil ekspor. Perbaikan mempertahankan kata asli."
+  example: "false"
+  default: "true"
 "export.summary":
   en: "Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section."
   id: "Minta pemeriksa yang dikonfigurasi merangkum setiap bagian panjang saat ekspor. Ringkasan hanya disertakan jika angka dan satuannya memang ada di bagian tersebut."
@@ -149,6 +204,41 @@
   id: "Setelah ekspor, perlihatkan beberapa contoh bagian catatan, digambar seperti yang dilihat pembaca, ke AI pemeriksa gambar (roles.vision) dan catat kerusakan tampilan yang terlihat di '00 - Visual check.md'. Memakai beberapa panggilan AI vision per buku; bawaan mati."
   example: "true"
   default: "false"
+"export.audit_book_gate":
+  en: "Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success."
+  id: "Jalankan audit kelengkapan seluruh buku setelah ekspor: cakupan, pemeriksaan catatan dan aset, serta temuan audit tersimpan. Kekurangan yang belum selesai membuat perintah gagal, bukan mengaku berhasil."
+  example: "false"
+  default: "true"
+"export.image_gap_review":
+  en: "Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence."
+  id: "Gunakan geometri halaman PDF untuk menandai kalimat sumber yang hilang tetapi tampak berada di dalam gambar atau tabel. Temuan tetap belum selesai sampai gambar ekspor atau pemeriksaan manusia memberi bukti."
+  example: "false"
+  default: "true"
+"export.output_checks":
+  en: "Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations."
+  id: "Periksa setiap blok terjemahan terhadap catatan yang benar-benar diekspor, termasuk teks yang masih dalam bahasa sumber dan terjemahan yang mencurigakan terlalu pendek."
+  example: "false"
+  default: "true"
+"export.finished_note_audit":
+  en: "Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies."
+  id: "Jalankan pemeriksaan deterministik pada catatan akhir untuk konten kosong, markup tersembunyi, header berulang, rangkaian judul/gambar panjang, tautan rusak, keterangan tanpa gambar, kurung tidak berpasangan, dan salinan potongan usang."
+  example: "false"
+  default: "true"
+"export.crop_recheck":
+  en: "After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed."
+  id: "Setelah perbaikan tata letak, periksa kembali embed catatan dan file aset yang sebenarnya. Potongan yang mencurigakan atau tidak terpasang tetap disimpan dan dilaporkan, tidak dihapus diam-diam."
+  example: "false"
+  default: "true"
+"export.note_second_opinion":
+  en: "Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes."
+  id: "Izinkan perintah pemeriksaan catatan akhir meminta pendapat kedua pada sampel kepada pemeriksa yang dikonfigurasi. Pengaturan privasi tetap mengatur rute online."
+  example: "true"
+  default: "false"
+"export.note_check_sample":
+  en: "Maximum number of finished chapter notes sampled by `tab check-notes`."
+  id: "Jumlah maksimum catatan bab akhir yang diperiksa sebagai sampel oleh `tab check-notes`."
+  example: "12"
+  default: "8"
 
 "extraction.repair_text":
   en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
@@ -190,9 +280,29 @@
   id: "Susun ulang kolom tabel PDF yang mencurigakan dari kata dan posisinya di halaman. Susunan baru hanya dipakai jika semua kata asli tetap ada; perbaikan yang ditolak akan dilaporkan."
   example: "false"
   default: "true"
+"extraction.split_ratio_gate":
+  en: "Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk."
+  id: "Hentikan sebelum terjemahan jika paragraf PDF masih tampak terpotong atau salah urut. Periksa halamannya dan gunakan opsi lanjut khusus hanya jika Anda menerima risikonya."
+  example: "false"
+  default: "true"
 "extraction.review_tables_with_ai":
   en: "Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export."
   id: "Izinkan peran vision opsional memeriksa tabel PDF yang masih mencurigakan setelah perbaikan lokal. Hanya berjalan jika rute vision yang diizinkan tersedia; hasil yang diterima disimpan dalam cache dan dilaporkan saat ekspor."
+  example: "false"
+  default: "true"
+"extraction.incremental_upgrade":
+  en: "Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval."
+  id: "Izinkan `tab upgrade JOB` membaca ulang buku yang berubah atau hasil ekstraksi yang lebih baru sambil mempertahankan terjemahan yang benar-benar sama. Blok sumber lama yang tidak cocok tetap disimpan dan dilaporkan; perubahan besar perlu persetujuan."
+  example: "false"
+  default: "true"
+"export.caption_alignment":
+  en: "Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image."
+  id: "Periksa kembali hubungan gambar dan keterangan setelah perbaikan potongan, serta gunakan koreksi yang sudah ditinjau dari `workspace/jobs/JOB/caption-corrections.yaml`, dengan format `assets: {ID_ASET: {caption_block_id: ID_BLOK, anchor_block_id: ID_BLOK}}`. Koreksi tidak valid akan dilaporkan dan tidak pernah membuang keterangan atau gambar."
+  example: "false"
+  default: "true"
+"export.preserve_user_edits":
+  en: "Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates."
+  id: "Sebelum mengganti hasil ekspor, bandingkan catatan dengan hash hasil sebelumnya. Pertahankan file yang diedit atau tidak terlacak, lalu tulis versi baru di sampingnya sebagai kandidat `.new.md`."
   example: "false"
   default: "true"
 
@@ -323,6 +433,11 @@
   en: "If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished."
   id: "Jika masalah serius tidak bisa diperbaiki, tahan bagian itu untuk Anda putuskan, alih-alih mengekspornya sebagai selesai."
   example: "true"
+  default: "true"
+"quality.book_repair_pass":
+  en: "When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked."
+  id: "Jika `tab retry <job>` tidak memilih chunk, jalankan putaran kedua yang dibatasi pada semua blok dengan temuan belum selesai. Hanya blok terdampak yang diperbaiki; keputusan yang memerlukan manusia tetap tertahan."
+  example: "false"
   default: "true"
 
 "quality.review_mode":

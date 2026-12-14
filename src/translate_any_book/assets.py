@@ -402,6 +402,7 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
             geometry = _pair_geometry(page_blocks, _pdf_text_rows(page))
             page_area = max(page.rect.width * page.rect.height, 1.0)
             has_text = bool(page.get_text("text").strip())
+            covered_rects = []
 
             # --- raster images -------------------------------------------------
             infos = page.get_image_info(xrefs=True)
@@ -434,6 +435,92 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                 )
                 entries.append(entry)
                 seen.setdefault(digest, entry)
+                covered_rects.append(raw_rect)
+
+            # Ordinary-page vector figures have no image xref and are not found
+            # by find_tables(). Group nearby drawing paths, then render the page
+            # region so arrows and vector labels appear in the crop. Text blocks
+            # are deliberately left in the document for translation/search.
+            drawing_rects = []
+            for drawing in page.get_drawings():
+                try:
+                    rect = pymupdf.Rect(drawing["rect"]) & page.rect
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if (rect.is_empty or rect.width < 5 or rect.height < 5
+                        or rect.width * rect.height > 0.80 * page_area
+                        or (max(rect.width, rect.height) > 15 * min(rect.width, rect.height))):
+                    continue
+                drawing_rects.append(rect)
+            clusters = []
+            for rect in drawing_rects:
+                joined = rect
+                keep = []
+                for cluster in clusters:
+                    if (joined + (-12, -12, 12, 12)).intersects(cluster):
+                        joined |= cluster
+                    else:
+                        keep.append(cluster)
+                clusters = keep + [joined]
+            # A broad cluster can bridge paths in one diagram; consolidate again.
+            changed = True
+            while changed:
+                changed = False
+                merged = []
+                while clusters:
+                    current = clusters.pop(0)
+                    for i, other in enumerate(clusters):
+                        if (current + (-12, -12, 12, 12)).intersects(other):
+                            clusters[i] = current | other
+                            changed = True
+                            break
+                    else:
+                        merged.append(current)
+                clusters = merged
+            for rect in sorted(clusters, key=lambda r: (r.y0, r.x0)):
+                label_ids = []
+                padded = rect + (-14, -14, 14, 14)
+                for block in page_blocks:
+                    if _block_kind(block) == "caption":
+                        continue
+                    text = _block_text(block)
+                    if not text or len(text) > 80 or len(text.split()) > 10:
+                        continue
+                    block_rect = _bbox_of(block, geometry)
+                    if block_rect is not None and padded.intersects(block_rect):
+                        rect |= block_rect
+                        label_ids.append(str(_block_id(block)))
+                rect = _clamp_expand(rect, page)
+                if (rect.width < 40 or rect.height < 35 or rect.get_area() < 0.006 * page_area
+                        or rect.get_area() > 0.80 * page_area):
+                    continue
+                if any((rect & used).get_area() > 0.45 * min(rect.get_area(), used.get_area())
+                       for used in covered_rects):
+                    continue
+                words = page.get_text("words", clip=rect)
+                word_area = sum(pymupdf.Rect(word[:4]).get_area() for word in words)
+                if word_area / max(rect.get_area(), 1.0) > 0.42:
+                    continue  # likely prose, not a diagram
+                data, width, height = _crop_png(page, rect)
+                digest = _sha256(data)
+                if digest in seen:
+                    seen[digest]["duplicates"] += 1
+                    continue
+                counters[(chapter, page_no)] += 1
+                number = counters[(chapter, page_no)]
+                filename = f"{chapter:03d}-p{page_no:04d}-{number:02d}.png"
+                _atomic_write_bytes(contained(out_dir, filename), data)
+                entry = _base_entry("image", chapter, page_no, number, rect,
+                                    filename, data, width, height)
+                entry["figure_source"] = "vector-drawings"
+                entry["figure_label_block_ids"] = label_ids
+                _attach_caption(entry, _caption_for(page_blocks, rect, chapter, geometry))
+                entry["anchor_block_id"] = _anchor_for(
+                    page_blocks, rect, chapter, geometry, first_by_chapter,
+                )
+                entries.append(entry)
+                seen[digest] = entry
+                covered_rects.append(rect)
 
             # --- tables: keep text blocks, add a visual reference crop --------
             try:
@@ -466,6 +553,7 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                 )
                 entries.append(entry)
                 seen.setdefault(digest, entry)
+                covered_rects.append(table_rect)
 
     return entries
 

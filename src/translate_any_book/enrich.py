@@ -249,7 +249,58 @@ def _source_pages(doc):
 # coverage: every sentence of the ORIGINAL source must be in the export
 # --------------------------------------------------------------------------- #
 
-def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
+def _image_gap_evidence(doc, missing: list[dict]) -> None:
+    """Annotate, but never waive, missing PDF sentences whose source geometry overlaps a picture/drawing."""
+    if (getattr(doc, "format", "") or Path(doc.source_path).suffix.lstrip(".")).lower() != "pdf" or not missing:
+        return
+    try:
+        pdf = pymupdf.open(str(doc.source_path))
+    except (OSError, RuntimeError):
+        return
+    try:
+        for item in missing:
+            page_no = item.get("page")
+            if not page_no or not 1 <= int(page_no) <= len(pdf):
+                continue
+            page = pdf[int(page_no) - 1]
+            source_words = _norm_words(item["sentence"])
+            candidates = []
+            for block in page.get_text("blocks"):
+                if len(block) < 5 or not str(block[4]).strip():
+                    continue
+                block_words = _norm_words(str(block[4]))
+                if not source_words or not block_words:
+                    continue
+                score = SequenceMatcher(None, source_words, block_words, autojunk=False).ratio()
+                if score >= 0.62:
+                    candidates.append((score, pymupdf.Rect(block[:4])))
+            if not candidates:
+                continue
+            _score, sentence_rect = max(candidates, key=lambda pair: pair[0])
+            regions = []
+            for index, info in enumerate(page.get_image_info(), 1):
+                rect = pymupdf.Rect(info["bbox"])
+                if rect.intersects(sentence_rect):
+                    regions.append({"asset_ref": f"p{page_no}-image{index}",
+                                    "kind": "image", "bbox": [round(x, 2) for x in rect]})
+            for index, drawing in enumerate(page.get_drawings(), 1):
+                rect = pymupdf.Rect(drawing["rect"])
+                if rect.get_area() > 25 and rect.intersects(sentence_rect):
+                    regions.append({"asset_ref": f"p{page_no}-drawing{index}",
+                                    "kind": "drawing_or_table", "bbox": [round(x, 2) for x in rect]})
+            if regions:
+                item["image_gap"] = {
+                    "classification": "possible_text_inside_figure_or_table",
+                    "sentence_bbox": [round(x, 2) for x in sentence_rect],
+                    "regions": regions[:5],
+                    "resolved": False,
+                    "note": "Still unresolved: confirm the matching exported asset or record a human-checked exception.",
+                }
+    finally:
+        pdf.close()
+
+
+def coverage_report(ledger, job_id, doc, limit: int = 40, *, image_gap_review: bool = True) -> dict:
     """Prove completeness in two steps that never compare different languages.
 
     1. Extraction: every sentence of the ORIGINAL file (PDF page text / EPUB xhtml) is found among the
@@ -317,6 +368,8 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
             if _numbers(b.get("text", "")) != _numbers(t):
                 number_mismatch.append({"block_id": b["id"], "page": b.get("page"), "chunk": c["id"]})
 
+    if image_gap_review:
+        _image_gap_evidence(doc, missing)
     return {
         "source_problem": source_problem,
         "source_has_text": source_has_text,
@@ -328,6 +381,7 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
         "extraction_coverage_percent": round(100 * found / total, 2) if total else None,   # None = not measured
         "missing_from_extraction": len(missing),
         "missing": missing[:limit],
+        "image_gap_candidates": sum(bool(item.get("image_gap")) for item in missing),
         "blocks_total": blocks_total,
         "blocks_translated": translated,
         "translation_coverage_percent": round(100 * translated / max(blocks_total, 1), 2),
@@ -496,7 +550,8 @@ def attach_summaries(book: dict, summaries: dict) -> dict:
 
 _PROTECTED_RX = (
     re.compile(r"`[^`\n]*`"),            # inline code
-    re.compile(r"\]\([^)\n]*\)"),        # Markdown link destinations: ](target)
+    re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)"),  # Markdown links/images
+    re.compile(r"!\[\[[^\]\n]*\]\]"),    # Obsidian image embeds
     re.compile(r"https?://[^\s<>()\[\]{}]+", re.I),  # bare URLs
 )
 _PLACEHOLDER = re.compile("\x00(\\d+)\x00")
@@ -537,17 +592,117 @@ def emphasize(text: str, langpack: dict) -> str:
             re.I,
         )
     out = []
+
+    def emphasize_segment(segment: str) -> str:
+        if not segment or "==" in segment:
+            return segment
+        segment, stored = _protect(segment)
+        segment = measure.sub(r"==\g<0>==", segment)
+        if warn is not None:
+            segment = warn.sub(r"**\1**", segment)
+        return _restore(segment, stored)
+
     for line in (text or "").split("\n"):
         stripped = line.strip()
-        if stripped.startswith(_STRUCTURAL_STARTS) or "==" in line:
+        if stripped.startswith(("#", "![[", "---", "```", "* ")):
             out.append(line)
             continue
-        line, stored = _protect(line)
-        line = measure.sub(r"==\g<0>==", line)
-        if warn is not None:
-            line = warn.sub(r"**\1**", line)
-        out.append(_restore(line, stored))
+        # Tables and callouts are Markdown structure, not opaque lines. Keep
+        # their delimiters verbatim while applying the same protected inline
+        # emphasis to the actual cell/callout text.
+        quote = re.match(r"^(\s{0,3}(?:>\s*)+)", line)
+        prefix = quote.group(1) if quote else ""
+        body = line[len(prefix):]
+        if body.startswith("|"):
+            pieces = re.split(r"(?<!\\)(\|)", body)
+            out.append(prefix + "".join(
+                piece if piece == "|" else emphasize_segment(piece) for piece in pieces
+            ))
+        elif prefix:
+            # Protect the callout marker but still emphasize body text when it
+            # shares the same line (the common `> [!note] Give 5 mL` form).
+            callout = re.match(r"(\[![\w-]+\])(\s*)(.*)$", body)
+            if callout:
+                marker, spacing, rest = callout.groups()
+                out.append(prefix + marker + spacing + emphasize_segment(rest))
+            else:
+                out.append(prefix + emphasize_segment(body))
+        elif stripped.startswith(("- ", "+ ")) or re.match(r"\d+[.)]\s", stripped):
+            marker = re.match(r"^(\s*(?:[-+]\s+|\d+[.)]\s+))", line)
+            out.append((marker.group(1) if marker else "") +
+                       emphasize_segment(line[len(marker.group(1)):] if marker else line))
+        else:
+            out.append(emphasize_segment(line))
     return "\n".join(out)
+
+
+def repair_typography(text: str) -> tuple[str, list[dict]]:
+    """Apply conservative, word-preserving post-translation typography repairs."""
+    out: list[str] = []
+    changes: list[dict] = []
+    for line_no, line in enumerate((text or "").splitlines(), 1):
+        labels = list(re.finditer(r"(?<!\S)(\d{1,2}[.)]|[a-z][.)])\s+", line, re.I))
+        if (len(labels) >= 2 and labels[0].start() == len(line) - len(line.lstrip())
+                and re.match(r"\d+[.)]", labels[0].group(1))):
+            expected = 1
+            valid = True
+            for label in labels:
+                token = label.group(1)
+                if token[0].isdigit():
+                    valid = valid and int(token[:-1]) == expected
+                    expected += 1
+            if valid:
+                pieces = []
+                for index, label in enumerate(labels):
+                    end = labels[index + 1].start() if index + 1 < len(labels) else len(line)
+                    pieces.append(line[label.start():end].strip())
+                if all(piece for piece in pieces):
+                    out.extend(pieces)
+                    changes.append({"line": line_no, "rule": "outline_sequence"})
+                    continue
+        match = re.match(r"^(\s*)(Clinical Note|Clinical Notes)\s*:\s*(\S.*)$", line, re.I)
+        if match and not line.lstrip().startswith(">"):
+            indent, title, body = match.groups()
+            out.extend((f"{indent}> [!note] {title}", f"{indent}> {body}"))
+            changes.append({"line": line_no, "rule": "clinical_note_callout"})
+            continue
+        # Only split short, clearly title-like colon prefixes. Keep punctuation
+        # and every original word; ambiguous prose is left alone.
+        match = re.match(r"^(\s*)([A-Z][^.!?\n:]{2,55}:)\s+([A-Z].*)$", line)
+        if match and not line.lstrip().startswith(("#", ">", "|")):
+            indent, heading, body = match.groups()
+            out.extend((f"{indent}### {heading[:-1]}", f"{indent}{body}"))
+            changes.append({"line": line_no, "rule": "run_in_heading"})
+            continue
+        out.append(line)
+    return "\n".join(out), changes
+
+
+def chapter_navigation(title: str, chapter: int, body: str,
+                       previous: int | None, following: int | None) -> str:
+    """Add local chapter metadata, contents links and neighboring chapter links."""
+    def link(number):
+        return f"[[{number:03d}]]" if number is not None else None
+
+    safe_title = (title or f"Chapter {chapter}").replace('"', '\\"').replace("\n", " ").strip()
+    frontmatter = ["---", f'title: "{safe_title}"', f"chapter: {chapter}"]
+    if previous is not None:
+        frontmatter.append(f'previous: "{link(previous)}"')
+    if following is not None:
+        frontmatter.append(f'next: "{link(following)}"')
+    frontmatter.append("---")
+
+    headings = []
+    for line in (body or "").splitlines():
+        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        if match:
+            heading = match.group(2)
+            anchor = re.sub(r"[^\w -]", "", heading.casefold())
+            anchor = re.sub(r"\s+", "-", anchor.strip())
+            headings.append(f"- [{heading}](#{anchor})")
+    contents = ["## Contents", *(headings or ["- No subsections"])]
+    nav = " · ".join(item for item in (link(previous), "[[00 - Index]]", link(following)) if item)
+    return "\n".join([*frontmatter, "", *contents, "", body.strip(), "", nav, ""])
 
 
 def _highlight_spans(text: str):

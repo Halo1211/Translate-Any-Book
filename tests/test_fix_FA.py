@@ -377,7 +377,7 @@ extraction:
   strip_watermarks: false
   repair_text: false
   repair_pdf_reading_order: false
-  ocr: {enabled: true, endpoint: "http://127.0.0.1:11434", model: "vision", dpi: 72}
+  ocr: {enabled: true, engine: ollama, endpoint: "http://127.0.0.1:11434", model: "vision", dpi: 72}
 """
 
 

@@ -51,6 +51,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 |---|---|---|---|
 | `quality.reviewers` | How many independent reviewers check every part: 1 or 2. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
+| `quality.book_repair_pass` | When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked. | `true` | `false` |
 | `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
 
 ## Who does which job
@@ -114,11 +115,19 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.watermark_min_pages` | A stamp is only removed if it appears on at least this many pages. Higher means more careful. | `3` | `5` |
 | `extraction.watermark_patterns` | Extra text patterns you want removed wherever they appear, e.g. a library name printed on every page. Advanced: these are regular expressions. | `[]` | `['Property of City Library']` |
 | `extraction.repair_pdf_reading_order` | Fix PDF text that was cut in the middle of sentences by columns, pictures or page breaks, so each sentence is translated once and in one piece. Nothing is deleted. | `true` | `false` |
-| `extraction.ocr` | Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama. | `{enabled: false}` | `{enabled: true, model: 'qwen2.5vl:7b'}` |
-| `extraction.ocr.enabled` | Turn on reading of scanned pages with a local Ollama vision model. Off = scanned pages are listed as needing OCR and are not translated. | `false` | `true` |
+| `extraction.repair_continuations` | Ask two independent configured reviewers to confirm ambiguous PDF sentence joins before translation. Joins are cached by source text; if two reviewers are unavailable or disagree, the text is left unchanged. | `false` | `true` |
+| `extraction.ocr` | Read scanned pages locally with MinerU, an Ollama vision model, or RapidOCR. TAB chooses from the installed engines when engine is auto. Pages never leave your computer. | `{enabled: false, engine: auto}` | `{enabled: true, engine: auto, model: 'qwen2.5vl:7b'}` |
+| `extraction.ocr.enabled` | Turn on local OCR for scanned pages. Off = pages are listed as needing OCR and are not translated. | `false` | `true` |
+| `extraction.ocr.engine` | Choose auto, MinerU, Ollama vision OCR, or RapidOCR. Auto uses the local GPU, installed engines, and available Ollama model to choose; missing optional engines fall back safely. | `auto` | `auto` |
 | `extraction.ocr.endpoint` | Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost). | `http://127.0.0.1:11434` | `http://127.0.0.1:11434` |
 | `extraction.ocr.model` | Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`). | `null` | `qwen2.5vl:7b` |
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
+| `extraction.ocr.figure_text` | Read labels and other visible text inside each exported figure with the configured local Ollama vision model. The original picture and its caption stay in the export. | `false` | `true` |
+| `extraction.layout_detector` | Use local DocLayout-YOLO to find figure and table boxes on PDF pages. It runs in a separate OCR Python environment; the older plugin detector remains a fallback. | `{enabled: false, device: auto, conf: 0.25}` | `{enabled: true, python: '.venv-ocr/Scripts/python.exe', device: auto, conf: 0.25}` |
+| `extraction.layout_detector.enabled` | Turn on the local DocLayout-YOLO subprocess detector for PDF figures and tables. | `false` | `true` |
+| `extraction.layout_detector.python` | Path to the Python interpreter in your OCR virtual environment. Leave empty to use .venv-ocr when present. | `automatic` | `.venv-ocr/Scripts/python.exe` |
+| `extraction.layout_detector.device` | Device used for layout detection: auto chooses CUDA when an 8 GB GPU is detected, otherwise CPU. | `auto` | `cuda` |
+| `extraction.layout_detector.conf` | Minimum confidence for a detected figure or table box. Lower values find more boxes but may add false positives. | `0.25` | `0.25` |
 | `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
 | `extraction.follow_epub_links` | Follow local EPUB links to XHTML descriptions outside the reading order and attach their text to the chapter that links to them. External web links are never opened. | `true` | `false` |
 | `extraction.preserve_superscripts` | Keep EPUB <sup> footnotes and citations visibly superscripted through translation and export. Turn off only if your reader cannot display Unicode superscript characters. | `true` | `false` |
@@ -127,7 +136,9 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.glyph_vocabulary` | Optional list of words you have verified in this book. TAB may use these words as evidence when a PDF glyph is missing; it never invents a repair from a guess alone. | `[]` | `[inflammatory, refined]` |
 | `extraction.repair_pdf_table_symbols` | Re-read PDF table cells from positioned font spans and remap only recognized symbol fonts. Numeric evidence is checked before a cell is changed. | `true` | `false` |
 | `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
+| `extraction.split_ratio_gate` | Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk. | `true` | `false` |
 | `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
+| `extraction.incremental_upgrade` | Allow `tab upgrade JOB` to re-read a changed book or newer extraction while keeping exact unchanged translations. Unmatched old source blocks stay in the upgraded job and are reported; large changes require explicit approval. | `true` | `false` |
 
 ## Results (export)
 
@@ -140,8 +151,20 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.render_colspan` | Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text. | `true` | `false` |
 | `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
+| `export.audit_emphasis` | After highlighting, check every exported note for measure values that still need emphasis, including table cells and callouts. Findings are written in the layout report; text is never changed by the audit. | `true` | `false` |
+| `export.figure_audit` | Compare source figure captions and figure-number references with the images actually placed in the exported notes. Any gaps are reported; source text is kept. | `true` | `false` |
+| `export.typography` | Add chapter titles, a local contents list, and previous/next chapter links to exported notes. Repairs keep the original words. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
+| `export.audit_book_gate` | Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success. | `true` | `false` |
+| `export.image_gap_review` | Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence. | `true` | `false` |
+| `export.output_checks` | Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations. | `true` | `false` |
+| `export.finished_note_audit` | Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies. | `true` | `false` |
+| `export.crop_recheck` | After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed. | `true` | `false` |
+| `export.note_second_opinion` | Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes. | `false` | `true` |
+| `export.note_check_sample` | Maximum number of finished chapter notes sampled by `tab check-notes`. | `8` | `12` |
+| `export.caption_alignment` | Re-check final image-to-caption links after crop fixes and apply reviewed corrections from `workspace/jobs/JOB/caption-corrections.yaml`, using `assets: {ASSET_ID: {caption_block_id: BLOCK_ID, anchor_block_id: BLOCK_ID}}`. Invalid corrections are reported and never discard a caption or image. | `true` | `false` |
+| `export.preserve_user_edits` | Before replacing an export, compare its notes with the last generated hashes. Keep edited or untracked files visible and write new generated versions beside them as `.new.md` candidates. | `true` | `false` |
 
 ## Start-up logo
 

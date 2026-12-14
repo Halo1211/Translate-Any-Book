@@ -4,6 +4,14 @@ schema_version: 1
 interface_language: en
 workspace: ./workspace
 banner: {enabled: true, color: true}
+extraction:
+  repair_continuations: false
+export:
+  figures: true
+  figure_audit: true
+  typography: true
+  highlight: true
+  audit_emphasis: true
 translation:
   source_language: auto
   target_language: id          # Indonesian by default; any language code or name works (en, ja, "Brazilian Portuguese"...)
