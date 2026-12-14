@@ -265,36 +265,145 @@ def _find_book(name: str, s) -> Path:
 
 def _prepare(args, s):
     from .pipeline import estimate, plan_chunks
-    from .prepare import prepare_document
+    from .prepare import ocr_ready, pending_ocr_pages, prepare_document
     book = _find_book(args.book, s)
     args.book = str(book)
+    ex = s.data.get("extraction", {})
     try:
-        doc = prepare_document(args.book, s.data.get("extraction", {}))
+        # planning and the pre-confirmation start only read the file: OCR (a vision model) is a separate,
+        # deferred step so a plan really makes no AI calls and no scanned page is read before the user confirms.
+        doc = prepare_document(args.book, ex, ocr=False)
     except (ValueError, OSError) as e:
         raise SystemExit(f"Cannot read {book.name}: {e}") from None
     except Exception as e:  # noqa: BLE001 - a damaged or locked file must give a clear message
         raise SystemExit(f"Cannot read {book.name}: the file looks damaged, password/DRM-protected, or is not really a "
                          f"{book.suffix.lstrip('.').upper() or 'supported'} file ({type(e).__name__}: {str(e)[:120]}).") from None
-    if not doc.blocks:
+    if not doc.blocks and not (ocr_ready(ex) and pending_ocr_pages(doc)):
         raise SystemExit(f"No text found in {book.name}. If it is a scanned book (pictures of pages), turn on "
                          "reading with a vision model: tab config explain extraction.ocr")
     chunks = plan_chunks(doc, s.profile()["chunk_chars"])
     sel = _parse_chapters(getattr(args, "chapters", None))
     if sel:
         chunks = [c for c in chunks if c["chapter"] in sel]
-        if not chunks:
+        if not chunks and doc.blocks:
             raise SystemExit(f"--chapters {args.chapters}: no such chapter (the book has {len(doc.chapters)})")
     return doc, chunks, estimate(chunks, s.profile())
 
 
+def _pages_of_chunks(chunks) -> list[tuple[int, int]]:
+    spans = []
+    for c in chunks:
+        pages = [b.get("page") for b in c["blocks"] if b.get("page")]
+        if pages:
+            spans.append((min(pages), max(pages)))
+    return spans
+
+
+def _reuse_cached_ocr(s, doc, pages: list[int]):
+    """A previous run of the same source may already have read (and paid for) these scanned pages. Reuse that
+    prepared text instead of spending the same hours again. Only accepted when every non-OCR block is identical,
+    so a changed extraction can never be served from an old document."""
+    from .prepare import is_ocr_block_id, load_document, pending_ocr_pages
+    wanted = set(pages)
+    jobs_dir = s.workspace / "jobs"
+    if not wanted or not jobs_dir.is_dir():
+        return None
+    base = [(b.id, b.kind, b.text) for b in doc.blocks if not is_ocr_block_id(b.id)]
+    for path in sorted(jobs_dir.glob("*/document.json")):
+        try:
+            other = load_document(path)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if other is None or other.source_sha256 != doc.source_sha256 or other.format != doc.format:
+            continue
+        if wanted & set(pending_ocr_pages(other)):
+            continue                       # this saved copy is still missing a page that is needed now
+        if [(b.id, b.kind, b.text) for b in other.blocks if not is_ocr_block_id(b.id)] == base:
+            return other
+    return None
+
+
+def _apply_selected_ocr(args, s, doc):
+    """Deferred OCR: read only the scanned pages that the selected chapters/chunks actually cover, after the user
+    confirmed the work. Pages already read for this exact source are reused, never read twice."""
+    from .pipeline import plan_chunks
+    from .prepare import pending_ocr_pages, read_scanned_pages
+    ex = s.data.get("extraction", {})
+    pages = pending_ocr_pages(doc)
+    if not pages:
+        return doc, plan_chunks(doc, s.profile()["chunk_chars"])
+    sel = _parse_chapters(getattr(args, "chapters", None))
+    chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+    if sel:
+        chunks = [c for c in chunks if c["chapter"] in sel]
+    limit = getattr(args, "limit", None)
+    if limit is not None:
+        chunks = chunks[:max(0, limit)]
+    spans = _pages_of_chunks(chunks)
+    if spans:                       # a fully scanned book has no page blocks yet: then every page is needed
+        pages = [p for p in pages if any(lo <= p <= hi for lo, hi in spans)]
+    cached = _reuse_cached_ocr(s, doc, pages)
+    doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
+    chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+    if sel:
+        chunks = [c for c in chunks if c["chapter"] in sel]
+        if doc.blocks and not chunks:
+            raise SystemExit(f"--chapters {args.chapters}: no such chapter (the book has {len(doc.chapters)})")
+    return doc, chunks
+
+
+def _confirm_start(args, s, doc, est) -> bool:
+    from .prepare import pending_ocr_pages
+    target = s.data["translation"]["target_language"]
+    pages = pending_ocr_pages(doc)
+    if not doc.blocks:
+        print(f"About to translate '{doc.title}' -> {target}: this looks like a scanned book. {len(pages)} page(s) "
+              "will be read with the local vision model first, then translated; the number of AI calls cannot be "
+              "estimated yet.", file=sys.stderr)
+    else:
+        print(f"About to translate '{doc.title}' -> {target}: {est['chunks']} chunks, "
+              f"about {est['ai_calls']['base']} AI calls.", file=sys.stderr)
+        if pages:
+            print(f"{len(pages)} scanned page(s) have no text layer and will first be read with the local vision "
+                  "model.", file=sys.stderr)
+    if not sys.stdin.isatty():
+        print("Add --yes to confirm in non-interactive mode.", file=sys.stderr)
+        return False
+    return input("Continue? [y/N] ").strip().lower() in ("y", "yes", "ya")
+
+
+def _job_settings_problem(job, s) -> str | None:
+    """Resume must not silently translate the rest of a book into another language (a mixed-language book)."""
+    from .checks import pack_code
+    from .prompts import lang_label
+    wanted = pack_code(job["target_language"])
+    current = pack_code(s.data["translation"]["target_language"])
+    if wanted == current:
+        return None
+    return (f"This job was started for {lang_label(job['target_language'])} but the settings now say "
+            f"{lang_label(s.data['translation']['target_language'])}. Resuming would mix two languages in one book."
+            f"\nChange it back with: tab config set translation.target_language {job['target_language']}"
+            "\nor start a fresh job for the new language: tab start \"<book>\" --redo")
+
+
 def cmd_plan(args):
     s = _settings(args)
+    from .prepare import pending_ocr_pages
     doc, chunks, est = _prepare(args, s)
+    pages = pending_ocr_pages(doc)
     rep = {"title": doc.title, "format": doc.format, "chapters": len(doc.chapters), "blocks": len(doc.blocks),
            "warnings": doc.warnings[:20], "estimate": est, "profile": s.data["translation"]["profile"],
-           "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"]}
+           "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"],
+           "ocr_pages_pending": len(pages)}
     if args.json:
         return out(args, rep) or EXIT_OK
+    if not doc.blocks:
+        print(f"Book        : {doc.title} ({doc.format.upper()})")
+        print("Text        : no text layer found - this looks like a scanned book (pictures of pages).")
+        print(f"Scanned     : {len(pages)} page(s) will be read with the local vision model after you confirm.")
+        print("\nNo AI was used for this plan, and nothing was sent anywhere.")
+        print("Next: tab start \"<book>\" - it reads the scanned pages first, then translates.")
+        return EXIT_OK
     words = sum(len(b.text.split()) for b in doc.blocks)
     calls = est["ai_calls"]
     print(f"Book        : {doc.title} ({doc.format.upper()})")
@@ -310,6 +419,9 @@ def cmd_plan(args):
         print(f"  ! {w}")
     if len(doc.warnings) > 10:
         print(f"  ... and {len(doc.warnings) - 10} more (tab --json plan <book>)")
+    if pages:
+        print(f"Scanned     : {len(pages)} page(s) have no text layer; tab start reads them with the local vision "
+              "model after you confirm.")
     print("\nNo AI was used for this plan, and nothing was sent anywhere.")
     print("Next: try a small real test first:  tab start <book> --limit 3   then  tab status")
     return EXIT_OK
@@ -345,6 +457,11 @@ def cmd_start(args):
                     print(f"Re-translation guard: {changed}/{len(chunks)} chunks changed. Re-run with --allow-retranslate.",
                           file=sys.stderr)
                     return EXIT_PAUSED
+        if s.data["budget"].get("confirm_before_start", True) and not args.yes:
+            if not _confirm_start(args, s, doc, est):
+                return EXIT_PAUSED
+        # only now (confirmed): scanned pages may be read by the local vision model, before chunking and the job
+        doc, chunks = _apply_selected_ocr(args, s, doc)
         job_id = db.create_job(doc, chunks, s.data["translation"]["target_language"], s.data,
                                force_new=bool(args.redo))
         from .prepare import save_document
@@ -352,18 +469,14 @@ def cmd_start(args):
     else:
         job_id = _resolve_job(db, args.book)
         est = None
+        problem = _job_settings_problem(db.job(job_id), s)
+        if problem:
+            print(problem, file=sys.stderr)
+            return EXIT_CONFIG
     job = db.job(job_id)
     if job["state"] in ("cancelled",):
         print("This job was cancelled.", file=sys.stderr)
         return EXIT_ERR
-    if est and s.data["budget"].get("confirm_before_start", True) and not args.yes:
-        print(f"About to translate '{job['title']}' -> {job['target_language']}: {est['chunks']} chunks, "
-              f"about {est['ai_calls']['base']} AI calls.", file=sys.stderr)
-        if not sys.stdin.isatty():
-            print("Add --yes to confirm in non-interactive mode.", file=sys.stderr)
-            return EXIT_PAUSED
-        if input("Continue? [y/N] ").strip().lower() not in ("y", "yes", "ya"):
-            return EXIT_PAUSED
     eng = Engine(s, db, log=lambda m: print(m, file=sys.stderr))
     print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
     res = eng.run(job_id, limit=args.limit)

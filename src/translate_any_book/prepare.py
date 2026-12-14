@@ -2,18 +2,69 @@
 
 extract -> watermark/stamp removal -> text repair (lists, boxes, symbol fonts, ...) -> PDF reading-order repair
 -> local OCR for pages without a text layer. The prepared document is saved next to the job so export places
-figures against exactly the block ids that were translated, without extracting (or OCR-ing) the book again."""
+figures against exactly the block ids that were translated, without extracting (or OCR-ing) the book again.
+
+OCR is a *deferred* step: reading scanned pages runs a (local) vision model, so it must never happen while
+planning ("no AI calls") or before the user confirmed the work. :func:`prepare_document` only extracts; the CLI
+calls :func:`read_scanned_pages` for the selected pages after confirmation, and saves that result with the job.
+"""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from pathlib import Path
 
 from .extraction import Block, Document, extract
 from .safeio import atomic_write_text
 
+_NO_TEXT_LAYER = re.compile(r"^\s*page\s+(\d+)\s*:\s*no text layer", re.IGNORECASE)
+_OCR_BLOCK_ID = re.compile(r"^c\d+-o\d+-\d+$")
 
-def prepare_document(path: str | Path, ex: dict | None = None) -> Document:
+
+def is_ocr_block_id(block_id: str) -> bool:
+    """True for the block ids apply_ocr() creates (``cNNN-oPPPP-NN``): the only blocks a cached OCR result adds."""
+    return bool(_OCR_BLOCK_ID.match(str(block_id or "")))
+
+
+def pending_ocr_pages(doc: Document) -> list[int]:
+    """1-based pages the extraction reports without a text layer (the deferred OCR step reads exactly these)."""
+    pages = set()
+    for warning in doc.warnings:
+        m = _NO_TEXT_LAYER.match(warning or "")
+        if m:
+            pages.add(int(m.group(1)))
+    return sorted(pages)
+
+
+def ocr_ready(ex: dict | None) -> bool:
+    """True when extraction.ocr is switched on AND a vision model is named."""
+    cfg = (ex or {}).get("ocr") or {}
+    return bool(cfg.get("enabled")) and bool(cfg.get("model"))
+
+
+def read_scanned_pages(doc: Document, path: str | Path, ex: dict | None = None,
+                       pages: list[int] | None = None) -> Document:
+    """The deferred OCR step. ONLY call this after the user confirmed (a vision model reads the pages).
+
+    A bad endpoint or an unreadable page only warns: the text already extracted is never lost."""
+    cfg = ((ex or {}).get("ocr") or {})
+    wanted = sorted({int(p) for p in (pages or [])})
+    if not wanted or not cfg.get("enabled") or not cfg.get("model"):
+        return doc
+    from .ocr import apply_ocr, ocr_pages
+    try:
+        res = ocr_pages(path, wanted, endpoint=cfg.get("endpoint", "http://127.0.0.1:11434"),
+                        model=cfg["model"], dpi=int(cfg.get("dpi", 200)))
+    except (ValueError, OSError) as e:
+        doc.warnings.append(f"OCR was not run: {e}")
+        return doc
+    return apply_ocr(doc, res)
+
+
+def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True) -> Document:
+    """Extract and repair a book. With ``ocr=False`` (planning and pre-confirmation start) scanned pages are
+    only reported in ``doc.warnings``; nothing is sent to a vision model."""
     ex = ex or {}
     from .watermark import strip_watermarks
     doc = extract(path)
@@ -29,14 +80,10 @@ def prepare_document(path: str | Path, ex: dict | None = None) -> Document:
             from .pdf_repair import repair
             doc, rep = repair(doc)
             doc.warnings.extend(rep.get("warnings", []))
-        ocr_cfg = ex.get("ocr") or {}
-        need = [int(w.split()[1].rstrip(":")) for w in doc.warnings if "no text layer" in w]
-        if need and ocr_cfg.get("enabled") and ocr_cfg.get("model"):
-            from .ocr import apply_ocr, ocr_pages
-            res = ocr_pages(path, need, endpoint=ocr_cfg.get("endpoint", "http://127.0.0.1:11434"),
-                            model=ocr_cfg["model"], dpi=int(ocr_cfg.get("dpi", 200)))
-            doc = apply_ocr(doc, res)
-        elif need:
+        need = pending_ocr_pages(doc)
+        if need and ocr and ocr_ready(ex):
+            doc = read_scanned_pages(doc, path, ex, need)
+        elif need and not ocr_ready(ex):
             doc.warnings.append(f"{len(need)} page(s) need OCR: enable extraction.ocr with a local Ollama vision "
                                 "model (tab config explain extraction.ocr)")
     return doc

@@ -157,16 +157,21 @@ class Ledger:
         """Idempotent: the same book, target language AND chunk plan resumes the existing job. A different plan
         (other --chapters, or a newer extraction) is a new job; unchanged chunks still come from translation
         memory. Regression 2026-12-14: identity ignored the plan, so `--chapters 12` after `--chapters 11`
-        silently resumed the chapter-11 job and `--redo` did nothing."""
-        if not force_new:
-            want = self.plan_sha(chunks)
-            for row in self.q("SELECT id FROM jobs WHERE source_sha256=? AND target_language=? AND "
-                              "state!='cancelled' ORDER BY created DESC", (doc.source_sha256, target_language)):
-                if self.plan_sha(self.chunks(row["id"])) == want:
-                    return row["id"]
+        silently resumed the chapter-11 job and `--redo` did nothing.
+
+        The lookup and the insertion run inside ONE write transaction: two processes that start the same unseen
+        book at the same moment can no longer both create a job (which would translate - and bill - twice)."""
+        want = None if force_new else self.plan_sha(chunks)
         job_id = "job-" + uuid.uuid4().hex[:10]
         now = time.time()
         with self.tx() as db:
+            if want is not None:
+                rows = db.execute("SELECT id FROM jobs WHERE source_sha256=? AND target_language=? AND "
+                                  "state!='cancelled' ORDER BY created DESC",
+                                  (doc.source_sha256, target_language)).fetchall()
+                for row in rows:
+                    if self.plan_sha(self.chunks(row["id"])) == want:
+                        return row["id"]
             db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
                        (job_id, doc.title, doc.source_path, doc.source_sha256, doc.format, target_language,
                         json.dumps(settings, ensure_ascii=False), "planned", now, now))
