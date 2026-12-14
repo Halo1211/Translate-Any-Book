@@ -1,0 +1,31 @@
+# Translate Any Book - example settings. Copy to settings.yaml or simply run `tab setup`.
+# Never put API keys here: api_key_env holds the NAME of an environment variable.
+schema_version: 1
+interface_language: en
+workspace: ./workspace
+banner: {enabled: true, color: true}
+translation:
+  source_language: auto
+  target_language: id          # Indonesian by default; any language code or name works (en, ja, "Brazilian Portuguese"...)
+  mode: natural                # literal | natural | academic
+  profile: balanced            # potato | economy | balanced | medical | local_gpu
+  keep_terms_in_source_language: []
+  glossary: null               # path to a YAML file: {source term: target term}
+providers:                     # only the tools you enable are used
+  opencode:   {kind: opencode, enabled: true}
+  claude:     {kind: claude_code, enabled: false}
+  codex:      {kind: codex, enabled: false}
+  hermes:     {kind: hermes, enabled: false}
+  ollama:     {kind: ollama, enabled: false, endpoint: "http://127.0.0.1:11434"}
+  openrouter: {kind: openai_compatible, enabled: false, preset: openrouter, api_key_env: OPENROUTER_API_KEY}
+roles:                         # "<provider id>:<model id>"  ("default" = the tool's own default model)
+  translator: {route: "opencode:opencode-go/gpt-6-luna", fallbacks: []}
+  reviewer_1: {route: "opencode:opencode-go/deepseek-v4-pro", fallbacks: []}
+  reviewer_2: {route: null, fallbacks: []}
+  judge:      {route: null, fallbacks: []}
+orchestration: {max_workers: null, timeout_seconds: 600, retry_limit: 2, max_repair_iterations: 2, lease_seconds: 900}
+quality: {reviewers: null, block_on_unresolved: true}
+budget: {max_ai_calls_per_book: null, max_usd_per_book: null, confirm_before_start: true}
+privacy:
+  cloud_document_transfer: false   # must be true before book text may be sent to an online AI service
+  telemetry: false

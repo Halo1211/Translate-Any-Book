@@ -1,0 +1,658 @@
+"""`tab` / `translate-any-book` command line. Exit codes: 0 ok, 1 error, 2 invalid config/usage,
+3 paused/budget/needs human, 4 book gate failed."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import __version__, config
+from .banner import show_banner
+
+EXIT_OK, EXIT_ERR, EXIT_CONFIG, EXIT_PAUSED, EXIT_GATE = 0, 1, 2, 3, 4
+
+
+def out(args, obj, human: str | None = None):
+    if getattr(args, "json", False):
+        print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+    else:
+        print(human if human is not None else json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+
+
+def _settings(args):
+    return config.load(args.settings)
+
+
+def _ledger(s):
+    from .ledger import Ledger
+    return Ledger(s.workspace / "state" / "tab.sqlite3")
+
+
+def _resolve_job(db, ref: str | None):
+    jobs = db.jobs()
+    if not jobs:
+        raise SystemExit("No jobs yet. Start one with: tab start <book file>")
+    if not ref:
+        return jobs[0]["id"]
+    for j in jobs:
+        if j["id"] == ref or j["id"].startswith(ref) or (j["title"] or "").lower() == ref.lower():
+            return j["id"]
+    raise SystemExit(f"job '{ref}' not found. Run `tab status` to list jobs.")
+
+
+# --------------------------------------------------------------------------------------------- commands
+
+def cmd_setup(args):
+    from .wizard import run_wizard
+    return run_wizard(args)
+
+
+def cmd_doctor(args):
+    from .hardware import scan
+    from .providers import detect_installed
+    s = _settings(args)
+    rep = {"version": __version__, "python": sys.version.split()[0], "settings": str(s.path) if s.path else None,
+           "settings_problems": config.validate(s), "hardware": scan(), "harnesses": detect_installed(),
+           "workspace": str(s.workspace)}
+    if args.json:
+        return out(args, rep) or EXIT_OK
+    print(f"Translate Any Book {__version__}  (Python {rep['python']})")
+    print(f"Settings : {rep['settings'] or 'none yet - run: tab setup'}")
+    print(f"Workspace: {rep['workspace']}")
+    hw = rep["hardware"]
+    print(f"Hardware : {hw['cpu_cores']} CPU cores, RAM {hw['ram_total_gb']} GB, "
+          f"GPU {', '.join(g['name'] + ' ' + str(g.get('vram_gb')) + ' GB' for g in hw['gpus']) or 'none detected'}")
+    print(f"Suggested profile: {hw['suggested_profile']}  ({hw['why']})")
+    print("AI tools found on this computer:")
+    for h in rep["harnesses"]:
+        mark = "OK " if h["installed"] else " - "
+        print(f"  [{mark}] {h['label']:<28} {h['status']:<12} {h.get('path') or ''}")
+    for p in rep["settings_problems"]:
+        print(f"  ! {p}")
+    return EXIT_OK if not rep["settings_problems"] else EXIT_CONFIG
+
+
+def cmd_providers(args):
+    from .providers import CLI_PROFILES, HTTP_KINDS, make
+    s = _settings(args)
+    rows = []
+    for pid, p in s.data["providers"].items():
+        try:
+            d = make(pid, p).describe()
+        except Exception as e:  # noqa: BLE001
+            d = {"id": pid, "error": str(e)}
+        d["enabled"] = p.get("enabled", False)
+        rows.append(d)
+    supported = [{"kind": k, "label": v.label, "status": v.status} for k, v in CLI_PROFILES.items()] + \
+                [{"kind": k, "label": v, "status": "experimental" if k not in ("ollama", "fake") else "verified"}
+                 for k, v in HTTP_KINDS.items()]
+    if args.json:
+        return out(args, {"configured": rows, "supported": supported}) or EXIT_OK
+    print("Configured providers:")
+    for r in rows or [{"id": "(none - run tab setup)"}]:
+        print(f"  {r.get('id'):<14} {r.get('label', '')} | enabled={r.get('enabled')} | "
+              f"{r.get('status', '')} | {r.get('billing', '')}")
+    print("\nSupported kinds:")
+    for r in supported:
+        print(f"  {r['kind']:<18} {r['status']:<12} {r['label']}")
+    return EXIT_OK
+
+
+def cmd_models(args):
+    from .providers import make
+    s = _settings(args)
+    pids = [args.provider] if args.provider else list(s.data["providers"])
+    res = {}
+    for pid in pids:
+        if pid not in s.data["providers"]:
+            raise SystemExit(f"unknown provider '{pid}'")
+        res[pid] = make(pid, s.data["providers"][pid]).models()
+    out(args, res, "\n".join(f"{pid}:\n  " + ("\n  ".join(m) or "(could not list - type the model id manually)")
+                             for pid, m in res.items()))
+    return EXIT_OK
+
+
+def _settings_path(args) -> Path:
+    p = config.find_settings(args.settings)
+    return Path(p) if p else Path(args.settings or (Path.cwd() / "settings.yaml"))
+
+
+def cmd_config(args):
+    import yaml
+    from . import settings_tools as st
+    a = args.action
+    if a in ("show", "validate"):
+        s = _settings(args)
+        if a == "show":
+            if args.changed:
+                return out(args, st.diff(_settings_path(args)), None) or EXIT_OK
+            return out(args, config.redacted(s)) or EXIT_OK
+        errs = config.validate(s, for_run=args.for_run)
+        out(args, {"valid": not errs, "problems": errs}, "Settings are valid." if not errs else
+            "Problems:\n" + "\n".join("  - " + e for e in errs))
+        return EXIT_OK if not errs else EXIT_CONFIG
+    if a == "get":
+        if not args.key:
+            print("Usage: tab config get KEY   (example: tab config get translation.target_language)", file=sys.stderr)
+            return EXIT_CONFIG
+        try:
+            value = st.get(_settings(args).data, args.key)
+        except KeyError as e:
+            print(e.args[0] if e.args else str(e), file=sys.stderr)
+            return EXIT_CONFIG
+        human = (yaml.safe_dump(value, sort_keys=False, allow_unicode=True).rstrip()
+                 if isinstance(value, (dict, list)) else ("null" if value is None else str(value)))
+        return out(args, value, human) or EXIT_OK
+    if a == "explain":
+        if not args.key:
+            print("Usage: tab config explain KEY [--language id]", file=sys.stderr)
+            return EXIT_CONFIG
+        try:
+            h = st.explain(args.key, args.language)
+        except KeyError as e:
+            print(e.args[0] if e.args else str(e), file=sys.stderr)
+            return EXIT_CONFIG
+        ex_word, def_word = ("Contoh", "Bawaan") if args.language == "id" else ("Example", "Default")
+        return out(args, h, f"{args.key}\n  {h['text']}\n  {ex_word}: {h['example']}\n  {def_word}: {h['default']}") \
+            or EXIT_OK
+    path = _settings_path(args)
+    if a == "history":
+        items = [str(p) for p in st.history(path)]
+        return out(args, items, "\n".join(items) or "No settings backups yet.") or EXIT_OK
+    if a == "set":
+        if not args.key or args.value is None:
+            print("Usage: tab config set KEY VALUE   (example: tab config set export.formats '[obsidian, docx]')",
+                  file=sys.stderr)
+            return EXIT_CONFIG
+        problems = st.set_value(path, args.key, args.value)
+        done = f"Saved {args.key} in {path} (undo with: tab config undo)"
+    elif a == "preset":
+        if not args.key:
+            print("Usage: tab config preset free|cheap|quality|local|medical", file=sys.stderr)
+            return EXIT_CONFIG
+        from .providers import detect_installed
+        if args.key.lower() == "free":
+            print("Note: free online models may store or learn from the text you send. Use them for books you may "
+                  "share; for private or copyrighted books prefer your own paid account or the 'local' preset.")
+        problems = st.apply_preset(path, args.key, detect_installed())
+        done = f"Preset '{args.key}' saved in {path} (undo with: tab config undo)"
+    else:  # undo
+        problems = st.undo(path)
+        done = f"Restored the previous settings in {path}"
+    for p in problems:
+        print("  - " + p, file=sys.stderr)
+    if problems:
+        return EXIT_CONFIG
+    print(done)
+    return EXIT_OK
+
+
+def _parse_chapters(spec) -> set[int]:
+    """'11' / '3,5' / '2-4' -> chapter numbers (1-based, as `tab plan --json` lists them)."""
+    out: set[int] = set()
+    for part in str(spec or "").split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out.update(range(int(a), int(b) + 1))
+        elif part:
+            out.add(int(part))
+    return out
+
+
+def _prepare(args, s):
+    from .pipeline import estimate, plan_chunks
+    from .prepare import prepare_document
+    doc = prepare_document(args.book, s.data.get("extraction", {}))
+    chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+    sel = _parse_chapters(getattr(args, "chapters", None))
+    if sel:
+        chunks = [c for c in chunks if c["chapter"] in sel]
+        if not chunks:
+            raise SystemExit(f"--chapters {args.chapters}: no such chapter (the book has {len(doc.chapters)})")
+    return doc, chunks, estimate(chunks, s.profile())
+
+
+def cmd_plan(args):
+    s = _settings(args)
+    doc, chunks, est = _prepare(args, s)
+    rep = {"title": doc.title, "format": doc.format, "chapters": len(doc.chapters), "blocks": len(doc.blocks),
+           "warnings": doc.warnings[:20], "estimate": est, "profile": s.data["translation"]["profile"],
+           "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"]}
+    if args.json:
+        return out(args, rep) or EXIT_OK
+    print(f"Book     : {doc.title} ({doc.format}), {len(doc.chapters)} chapters, {len(doc.blocks)} text blocks")
+    print(f"Plan     : {est['chunks']} chunks, ~{est['approx_source_tokens']:,} source tokens")
+    print(f"AI calls : low {est['ai_calls']['low']} / base {est['ai_calls']['base']} / high {est['ai_calls']['high']}")
+    print(f"Profile  : {rep['profile']} - {rep['workers']} parallel worker(s), {rep['reviewers']} reviewer(s)")
+    for w in doc.warnings[:10]:
+        print(f"  ! {w}")
+    print(f"\n{est['note']}")
+    print("No AI was called to make this plan.")
+    return EXIT_OK
+
+
+def cmd_start(args):
+    from .pipeline import Engine
+    s = _settings(args)
+    errs = config.validate(s, for_run=True)
+    if errs:
+        print("Cannot start - fix these first (or run `tab setup`):\n" + "\n".join("  - " + e for e in errs),
+              file=sys.stderr)
+        return EXIT_CONFIG
+    db = _ledger(s)
+    if args.book and Path(args.book).exists():
+        doc, chunks, est = _prepare(args, s)
+        if args.redo or any(j["title"] == doc.title and j["format"] == doc.format and
+                            j["source_sha256"] != doc.source_sha256 for j in db.jobs()):
+            prior = [j for j in db.jobs() if j["title"] == doc.title and j["format"] == doc.format and
+                     j["source_sha256"] != doc.source_sha256]
+            if prior:
+                old = max(prior, key=lambda j: j["created"])
+                old_chunks = {c["id"]: c for c in db.chunks(old["id"])}
+                changed = sum(1 for c in chunks if c["id"] not in old_chunks or
+                              old_chunks[c["id"]]["blocks"] != c["blocks"])
+                if changed > max(5, int(len(chunks) * .2)) and not args.allow_retranslate:
+                    print(f"Re-translation guard: {changed}/{len(chunks)} chunks changed. Re-run with --allow-retranslate.",
+                          file=sys.stderr)
+                    return EXIT_PAUSED
+        job_id = db.create_job(doc, chunks, s.data["translation"]["target_language"], s.data,
+                               force_new=bool(args.redo))
+        from .prepare import save_document
+        save_document(doc, s.workspace / "jobs" / job_id / "document.json")
+    else:
+        job_id = _resolve_job(db, args.book)
+        est = None
+    job = db.job(job_id)
+    if job["state"] in ("cancelled",):
+        print("This job was cancelled.", file=sys.stderr)
+        return EXIT_ERR
+    if est and s.data["budget"].get("confirm_before_start", True) and not args.yes:
+        print(f"About to translate '{job['title']}' -> {job['target_language']}: {est['chunks']} chunks, "
+              f"about {est['ai_calls']['base']} AI calls.", file=sys.stderr)
+        if not sys.stdin.isatty():
+            print("Add --yes to confirm in non-interactive mode.", file=sys.stderr)
+            return EXIT_PAUSED
+        if input("Continue? [y/N] ").strip().lower() not in ("y", "yes", "ya"):
+            return EXIT_PAUSED
+    eng = Engine(s, db, log=lambda m: print(m, file=sys.stderr))
+    print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
+    res = eng.run(job_id, limit=args.limit)
+    out(args, {"job": job_id, **res}, _status_text(db, job_id))
+    st = db.job(job_id)["state"]
+    if args.export and st == "translated":
+        from .pipeline import export_job
+        r = export_job(db, job_id, s.workspace / "output")
+        print(f"Exported to {r['path']}")
+    return EXIT_OK if st in ("translated", "partial") else EXIT_PAUSED
+
+
+def _bar(done, total, width=30):
+    if not total:
+        return "[" + " " * width + "]"
+    k = int(width * done / total)
+    return "[" + "#" * k + "." * (width - k) + "]"
+
+
+def _status_text(db, job_id) -> str:
+    j = db.job(job_id)
+    c = db.counts(job_id)
+    total = sum(c.values())
+    done = c.get("passed", 0) + c.get("approved", 0)
+    u = db.usage_totals(job_id)
+    cost = f"${u['cost_usd']:.4f} reported" + (f" (+{u['cost_unknown_calls']} calls with unknown cost)"
+                                               if u["cost_unknown_calls"] else "")
+    lines = [f"{j['title']}  [{job_id}]  state: {j['state']}",
+             f"{_bar(done, total)} {done}/{total} chunks verified",
+             "  " + ", ".join(f"{k}: {v}" for k, v in sorted(c.items())),
+             f"  AI calls: {u['calls']}, tokens in/out: {u['input_tokens']:,}/{u['output_tokens']:,}, cost: {cost}"]
+    hint = {"needs_human": f"Some parts need your decision: tab review {job_id}",
+            "paused": f"Paused. Continue with: tab resume {job_id}",
+            "translated": f"All chunks verified. Export with: tab export {job_id}",
+            "partial": f"Continue with: tab resume {job_id}"}.get(j["state"])
+    if hint:
+        lines.append(hint)
+    return "\n".join(lines)
+
+
+def cmd_status(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jobs = db.jobs()
+    if args.json:
+        return out(args, [{**j, "settings_json": None, "counts": db.counts(j["id"]),
+                           "usage": db.usage_totals(j["id"])} for j in jobs]) or EXIT_OK
+    if not jobs:
+        print("No jobs yet. Start one with: tab start <book file>")
+    for j in jobs:
+        print(_status_text(db, j["id"]) + "\n")
+    return EXIT_OK
+
+
+def _mutate(args, state):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    cur = db.job(jid)["state"]
+    if state == "pause_requested" and cur not in ("running", "planned", "partial"):
+        print(f"Job is {cur}; nothing to pause.")
+        return EXIT_OK
+    db.set_job_state(jid, state)
+    print(f"{jid}: {state.replace('_', ' ')}")
+    return EXIT_OK
+
+
+def cmd_pause(args):
+    return _mutate(args, "pause_requested")
+
+
+def cmd_cancel(args):
+    return _mutate(args, "cancel_requested")
+
+
+def cmd_resume(args):
+    args.book = args.job
+    args.yes = True
+    return cmd_start(args)
+
+
+def cmd_review(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    blocked = db.chunks(jid, ("blocked",))
+    rows = []
+    for c in blocked:
+        fs = [f for f in db.findings(jid, c["id"]) if f["status"] in ("human", "open")]
+        rows.append({"chunk": c["id"], "note": c["note"], "findings": fs,
+                     "blocks": [{"id": b["id"], "source": b["text"], "translation": (c["translation"] or {})
+                                 .get(b["id"])} for b in c["blocks"] if any(f["block_id"] == b["id"] for f in fs)]})
+    if args.json:
+        return out(args, rows) or EXIT_OK
+    if not rows:
+        print("Nothing waits for a human decision.")
+    for r in rows:
+        print(f"=== chunk {r['chunk']}: {r['note']}")
+        for b in r["blocks"]:
+            print(f"  [{b['id']}] SOURCE: {b['source'][:400]}")
+            print(f"  [{b['id']}] DRAFT : {(b['translation'] or '')[:400]}")
+        for f in r["findings"]:
+            print(f"    - ({f['severity']}, {f['reviewer']}) {f['problem']}  -> {f['fix']}")
+        print(f"  Accept as is:  tab approve {jid} {r['chunk']} --note \"why\"")
+        print(f"  Try again:     tab retry {jid} {r['chunk']}\n")
+    return EXIT_OK
+
+
+def cmd_approve(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    ch = [c for c in db.chunks(jid) if c["id"] == args.chunk]
+    if not ch or ch[0]["state"] != "blocked":
+        print("Only blocked chunks can be approved.", file=sys.stderr)
+        return EXIT_ERR
+    for f in db.findings(jid, args.chunk, "human"):
+        db.decide_finding(jid, f["id"], "human_accepted", "human", args.note or "")
+    db.update_chunk(jid, args.chunk, state="approved", note=f"approved by human: {args.note or ''}")
+    print(f"{args.chunk} approved.")
+    return EXIT_OK
+
+
+def cmd_retry(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    for c in db.chunks(jid, ("blocked",)):
+        if args.chunk in (None, c["id"]):
+            db.update_chunk(jid, c["id"], state="translated", repairs=0, note="retry requested")
+            print(f"{c['id']} queued again. Run: tab resume {jid}")
+    return EXIT_OK
+
+
+def cmd_export(args):
+    from .pipeline import export_job
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    try:
+        ex = s.data.get("export", {})
+        fmts = [f.strip() for f in (args.format or ",".join(ex.get("formats") or ["obsidian"])).split(",") if f.strip()]
+        from .exporters import FORMATS
+        bad = [f for f in fmts if f not in FORMATS]
+        if bad:
+            print(f"Unknown format(s): {', '.join(bad)}. Choose from: {', '.join(FORMATS)}", file=sys.stderr)
+            return EXIT_CONFIG
+        from .prepare import load_document
+        r = export_job(db, jid, Path(args.out) if args.out else s.workspace / "output", args.allow_unverified,
+                       document=load_document(s.workspace / "jobs" / jid / "document.json"),
+                       layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+                       crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
+                       visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
+                       formats=fmts, split=args.split or ex.get("split", "book"),
+                       bilingual=args.bilingual or bool(ex.get("bilingual")),
+                       with_figures=ex.get("figures", True))
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_GATE
+    m = r.get("manifest") or {}
+    lines = [f"Exported ({r['status']}) to {r['path']}", "  obsidian : open this folder as a vault in Obsidian"]
+    for fmt, files in (m.get("formats") or {}).items():
+        lines.append(f"  {fmt:<9}: {len(files)} file(s) in formats\\")
+    if m.get("assets"):
+        lines.append(f"  figures  : {m['assets']} placed next to their text")
+    ct = m.get("crop_team") or {}
+    if ct.get("applied", {}).get("excluded") or ct.get("applied", {}).get("grown"):
+        a = ct["applied"]
+        lines.append(f"  crop team: {a.get('excluded', 0)} duplicate/junk picture(s) left out, "
+                     f"{a.get('grown', 0) + a.get('shrunk', 0)} crop(s) fixed")
+    lay = m.get("layout") or {}
+    if lay:
+        lines.append(f"  layout   : {lay.get('changed', 0)} note(s) tidied, {lay.get('remaining', 0)} finding(s) left "
+                     "(see '00 - Layout report.md')")
+    if r["status"] != "reviewed":
+        lines.append("  ! DRAFT: some parts are not verified and are marked in the text.")
+    out(args, r, "\n".join(lines))
+    return EXIT_OK
+
+
+def cmd_audit(args):
+    from .pipeline import Engine
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    result = Engine(s, db).audit(jid, args.sample)
+    out(args, result, f"Audited {result['sampled']} paragraph(s); {len(result['findings'])} finding(s).")
+    return EXIT_OK
+
+
+def _role_ai(s, role: str) -> dict | None:
+    """Provider bundle for an optional helper role (vision / layout), or None when not configured."""
+    from .providers import make
+    r = s.route(role)
+    if not r:
+        return None
+    pid, model = r
+    pcfg = (s.data.get("providers") or {}).get(pid)
+    if not pcfg or not pcfg.get("enabled", True):
+        print(f"! roles.{role}: provider '{pid}' is not configured/enabled; skipped", file=sys.stderr)
+        return None
+    return {"provider": make(pid, pcfg), "model": model,
+            "timeout": int(s.data.get("orchestration", {}).get("timeout_seconds") or 600)}
+
+
+def cmd_coverage(args):
+    from .enrich import coverage_report
+    from .extraction import extract
+    from .prepare import load_document
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    doc = load_document(s.workspace / "jobs" / jid / "document.json") or extract(db.job(jid)["source_path"])
+    r = coverage_report(db, jid, doc)
+    out(args, r, f"Extraction: {r['extraction_coverage_percent']}% of {r['source_sentences']} source sentences found "
+                 f"({r['missing_from_extraction']} missing)\n"
+                 f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
+                 f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)")
+    bad = r["missing_from_extraction"] or r["untranslated_count"] or r["number_mismatch_count"]
+    return EXIT_GATE if bad else EXIT_OK
+
+
+def cmd_merge(args):
+    from . import exporters
+    from .merge import merge_books
+    s = _settings(args)
+    db = _ledger(s)
+    jids = [_resolve_job(db, j) for j in args.jobs]
+    from .pipeline import drop_duplicate_title_headings
+    book = merge_books(jids, db, args.title)
+    drop_duplicate_title_headings(book["chapters"])
+    fmts = [f.strip() for f in args.format.split(",") if f.strip()]
+    paths = exporters.export(book, Path(args.out) if args.out else s.workspace / "output" / "merged",
+                             fmts, split=args.split)
+    out(args, {"written": [str(p) for p in paths]}, f"Merged {len(jids)} book(s) into {len(paths)} file(s).")
+    return EXIT_OK
+
+
+def cmd_dashboard(args):
+    from .dashboard import run_dashboard
+    return run_dashboard(args, _settings(args), _ledger)
+
+
+def cmd_events(args):
+    s = _settings(args)
+    db = _ledger(s)
+    jid = _resolve_job(db, args.job)
+    return out(args, db.events(jid, 0, args.limit)) or EXIT_OK
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="tab", description="Translate Any Book - translate whole books with the AI "
+                                "tools you already have. One universe. Every book. Every language.")
+    p.add_argument("--version", action="version", version=f"Translate Any Book {__version__}")
+    p.add_argument("--settings", help="path to settings.yaml (default: ./settings.yaml or $TAB_SETTINGS)")
+    p.add_argument("--no-banner", action="store_true")
+    p.add_argument("--no-color", action="store_true")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("setup", help="friendly setup wizard (choose AI tools, models, language)")
+    sp.add_argument("--quick", action="store_true", help="accept recommended choices")
+    sp.add_argument("--non-interactive", action="store_true")
+    sp.add_argument("--target")
+    sp.add_argument("--translator")
+    sp.add_argument("--reviewer")
+    sp.add_argument("--reviewer2")
+    sp.add_argument("--judge")
+    sp.add_argument("--profile")
+    sp.add_argument("--allow-cloud", action="store_true")
+    sp.set_defaults(fn=cmd_setup)
+    sub.add_parser("doctor", help="check this computer, installed AI tools and settings").set_defaults(fn=cmd_doctor)
+    sub.add_parser("providers", help="list configured and supported AI providers").set_defaults(fn=cmd_providers)
+    sp = sub.add_parser("models", help="list models a provider offers")
+    sp.add_argument("provider", nargs="?")
+    sp.set_defaults(fn=cmd_models)
+    sp = sub.add_parser("config", help="see, change, explain or undo settings",
+                        description="tab config show [--changed] | validate | get KEY | set KEY VALUE | "
+                                    "explain KEY [--language id] | preset NAME | undo | history")
+    sp.add_argument("action", choices=["show", "validate", "get", "set", "explain", "preset", "undo", "history"])
+    sp.add_argument("key", nargs="?", help="setting name like export.formats, or a preset name")
+    sp.add_argument("value", nargs="?", help="new value (YAML), for `set`")
+    sp.add_argument("--changed", action="store_true", help="with show: only what differs from the defaults")
+    sp.add_argument("--language", choices=["en", "id"], default="en", help="language of `explain`")
+    sp.add_argument("--for-run", action="store_true")
+    sp.set_defaults(fn=cmd_config)
+    sp = sub.add_parser("plan", help="read a book and estimate the work (no AI calls)")
+    sp.add_argument("book")
+    sp.add_argument("--chapters", help="only these chapters, e.g. 11 or 3,5 or 2-4")
+    sp.set_defaults(fn=cmd_plan)
+    sp = sub.add_parser("start", help="translate a book (or continue a job)")
+    sp.add_argument("book", nargs="?")
+    sp.add_argument("--limit", type=int, help="only process the first N chunks (small real test)")
+    sp.add_argument("--chapters", help="only these chapters, e.g. 11 or 3,5 or 2-4 (see `tab plan`)")
+    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    sp.add_argument("--export", action="store_true", help="export automatically when everything passed")
+    sp.add_argument("--redo", action="store_true", help="create a fresh job for this source")
+    sp.add_argument("--allow-retranslate", action="store_true", help="confirm mass re-translation")
+    sp.set_defaults(fn=cmd_start)
+    sub.add_parser("status", help="progress, cost and next step").set_defaults(fn=cmd_status)
+    for name, fn, h in (("pause", cmd_pause, "pause after current tasks"),
+                        ("cancel", cmd_cancel, "cancel a job (keeps everything done)"),
+                        ("resume", cmd_resume, "continue a paused/partial job"),
+                        ("review", cmd_review, "show parts that need a human decision")):
+        sp = sub.add_parser(name, help=h)
+        sp.add_argument("job", nargs="?")
+        sp.add_argument("--limit", type=int)
+        sp.add_argument("--export", action="store_true")
+        sp.set_defaults(fn=fn)
+    sp = sub.add_parser("audit", help="language audit of a sample of passed paragraphs (reports only)")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--sample", type=int, default=30)
+    sp.set_defaults(fn=cmd_audit)
+    sp = sub.add_parser("coverage", help="prove nothing was lost: source -> extraction -> translation (no AI)")
+    sp.add_argument("job", nargs="?")
+    sp.set_defaults(fn=cmd_coverage)
+    sp = sub.add_parser("merge", help="combine several translated books on one subject into one output")
+    sp.add_argument("jobs", nargs="+")
+    sp.add_argument("--title", required=True)
+    sp.add_argument("--format", default="obsidian")
+    sp.add_argument("--split", choices=["book", "chapter"], default="book")
+    sp.add_argument("--out")
+    sp.set_defaults(fn=cmd_merge)
+    sp = sub.add_parser("approve", help="accept a blocked chunk after checking it yourself")
+    sp.add_argument("job")
+    sp.add_argument("chunk")
+    sp.add_argument("--note")
+    sp.set_defaults(fn=cmd_approve)
+    sp = sub.add_parser("retry", help="send blocked chunk(s) back for another repair round")
+    sp.add_argument("job")
+    sp.add_argument("chunk", nargs="?")
+    sp.set_defaults(fn=cmd_retry)
+    sp = sub.add_parser("export", help="write the translated book: Obsidian, Markdown, Word (docx), PDF, EPUB, HTML, TXT")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--out")
+    sp.add_argument("--allow-unverified", action="store_true")
+    sp.add_argument("--format", help="comma list: obsidian,markdown,docx,pdf,epub,html,txt (default from settings)")
+    sp.add_argument("--split", choices=["book", "chapter"], help="one file for the whole book or one per chapter")
+    sp.add_argument("--bilingual", action="store_true", help="show the original text under each translated block")
+    sp.set_defaults(fn=cmd_export)
+    sp = sub.add_parser("dashboard", help="live progress view (no AI calls)")
+    sp.add_argument("--web", action="store_true", help="open the local web dashboard (127.0.0.1 only)")
+    sp.add_argument("--port", type=int, default=8765)
+    sp.add_argument("--once", action="store_true")
+    sp.set_defaults(fn=cmd_dashboard)
+    sp = sub.add_parser("events", help="raw event log of a job")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--limit", type=int, default=200)
+    sp.set_defaults(fn=cmd_events)
+    return p
+
+
+def main(argv=None) -> int:
+    if os.name == "nt":
+        for st in (sys.stdout, sys.stderr):
+            try:
+                st.reconfigure(encoding="utf-8")
+            except (AttributeError, ValueError):
+                pass
+    args = build_parser().parse_args(argv)
+    if args.no_color:
+        os.environ["NO_COLOR"] = "1"
+    if not args.json and not args.no_banner and args.cmd in ("setup", "start", "doctor", "dashboard", "resume"):
+        try:
+            enabled = config.load(args.settings).data["banner"]["enabled"]
+        except Exception:  # noqa: BLE001
+            enabled = True
+        show_banner(enabled=enabled, color=not args.no_color, version=__version__)
+    try:
+        return int(args.fn(args) or 0)
+    except config.ConfigError as e:
+        print(f"Settings problem: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    except KeyboardInterrupt:
+        print("\nStopped. Everything finished so far is saved; continue with `tab resume`.", file=sys.stderr)
+        return EXIT_PAUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

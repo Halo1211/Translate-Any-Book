@@ -1,0 +1,309 @@
+# Plain-language help for every setting. Shown by `tab config explain <key>` and the setup wizard.
+# en = English, id = Bahasa Indonesia. Keep sentences short: readers may know nothing about AI.
+
+"schema_version":
+  en: "The version of this settings file's layout. TAB updates it for you; you never need to change it."
+  id: "Versi format file pengaturan ini. TAB memperbaruinya sendiri; Anda tidak perlu mengubahnya."
+  example: "1"
+  default: "1"
+"interface_language":
+  en: "The language TAB uses for its own messages and menus (not the language of your book)."
+  id: "Bahasa yang dipakai TAB untuk pesan dan menunya sendiri (bukan bahasa buku Anda)."
+  example: "id"
+  default: "en"
+"workspace":
+  en: "The folder where TAB keeps its progress, its records and your translated books. Relative to the settings file."
+  id: "Folder tempat TAB menyimpan progres, catatan kerja, dan buku hasil terjemahan. Dihitung dari lokasi file pengaturan."
+  example: "./workspace"
+  default: "./workspace"
+"banner.enabled":
+  en: "Show the colourful Translate Any Book logo when TAB starts. Turn off if you prefer a quiet screen."
+  id: "Tampilkan logo Translate Any Book berwarna saat TAB dimulai. Matikan jika ingin layar lebih sepi."
+  example: "false"
+  default: "true"
+"banner.color":
+  en: "Use colours in the start-up logo. TAB turns colours off by itself when your terminal cannot show them."
+  id: "Gunakan warna pada logo pembuka. TAB mematikan warna sendiri jika terminal Anda tidak mendukungnya."
+  example: "false"
+  default: "true"
+
+"translation.source_language":
+  en: "The language your book is written in. Leave it as 'auto' and TAB will work it out."
+  id: "Bahasa asli buku Anda. Biarkan 'auto' dan TAB akan mengenalinya sendiri."
+  example: "en"
+  default: "auto"
+"translation.target_language":
+  en: "The language you want the book translated into. Use a short code (id, en, ja, de) or the language name."
+  id: "Bahasa tujuan terjemahan. Pakai kode singkat (id, en, ja, de) atau nama bahasanya."
+  example: "id"
+  default: "id"
+"translation.mode":
+  en: "How the translation should read. 'literal' stays very close to the original, 'natural' reads smoothly for everyday readers, 'academic' uses precise, formal wording for study and professional books."
+  id: "Gaya hasil terjemahan. 'literal' sangat dekat dengan teks asli, 'natural' enak dibaca untuk pembaca umum, 'academic' memakai kata yang tepat dan formal untuk buku pelajaran dan profesional."
+  example: "academic"
+  default: "natural"
+"translation.profile":
+  en: "A ready-made bundle of speed and safety choices. potato = weak computer, one task at a time. economy = few AI calls. balanced = good default. medical = strictest checks, never skips a review. local_gpu = for running AI on your own graphics card."
+  id: "Paket pilihan kecepatan dan keamanan yang sudah jadi. potato = komputer lemah, satu tugas sekaligus. economy = panggilan AI sedikit. balanced = pilihan umum yang baik. medical = pemeriksaan paling ketat, tidak pernah melewatkan review. local_gpu = untuk AI yang berjalan di kartu grafis Anda sendiri."
+  example: "medical"
+  default: "balanced"
+"translation.keep_terms_in_source_language":
+  en: "Words that must stay exactly as in the original, for example drug names or technical terms. TAB checks that they survive translation."
+  id: "Kata yang harus tetap persis seperti aslinya, misalnya nama obat atau istilah teknis. TAB memeriksa bahwa kata itu tidak ikut diterjemahkan."
+  example: "[ECG, CPR, paracetamol]"
+  default: "[]"
+"translation.glossary":
+  en: "Path to a small YAML file with your preferred translations (original word: translated word). TAB tells the AI to use them and checks the result."
+  id: "Lokasi file YAML kecil berisi terjemahan pilihan Anda (kata asli: kata terjemahan). TAB meminta AI memakainya dan memeriksa hasilnya."
+  example: "glossary.yaml"
+  default: "null (no glossary)"
+
+"extraction.strip_watermarks":
+  en: "Remove stamps that appear on many pages, such as 'Downloaded from ...' or a website address, so they are not translated as if they were part of the book. Every removed line is listed in the report. Your original file is never changed."
+  id: "Hapus cap yang muncul di banyak halaman, seperti 'Downloaded from ...' atau alamat situs, supaya tidak ikut diterjemahkan seolah bagian dari buku. Setiap baris yang dihapus dicatat di laporan. File asli Anda tidak pernah diubah."
+  example: "false"
+  default: "true"
+"extraction.watermark_min_pages":
+  en: "A stamp is only removed if it appears on at least this many pages. Higher means more careful."
+  id: "Cap hanya dihapus jika muncul di sedikitnya sejumlah halaman ini. Angka lebih besar berarti lebih hati-hati."
+  example: "5"
+  default: "3"
+"extraction.watermark_patterns":
+  en: "Extra text patterns you want removed wherever they appear, e.g. a library name printed on every page. Advanced: these are regular expressions."
+  id: "Pola teks tambahan yang ingin Anda hapus di mana pun muncul, misalnya nama perpustakaan yang tercetak di tiap halaman. Lanjutan: berupa regular expression."
+  example: "['Property of City Library']"
+  default: "[]"
+
+"extraction.repair_pdf_reading_order":
+  en: "Fix PDF text that was cut in the middle of sentences by columns, pictures or page breaks, so each sentence is translated once and in one piece. Nothing is deleted."
+  id: "Perbaiki teks PDF yang terpotong di tengah kalimat karena kolom, gambar, atau pergantian halaman, supaya tiap kalimat diterjemahkan utuh dan sekali saja. Tidak ada teks yang dihapus."
+  example: "false"
+  default: "true"
+"extraction.ocr":
+  en: "Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama."
+  id: "Baca halaman hasil scan (gambar berisi teks) dengan model AI penglihatan yang berjalan di komputer ANDA lewat Ollama. Halaman tidak pernah keluar dari komputer Anda. Isi enabled: true dan nama modelnya, misalnya model DeepSeek-OCR atau Qwen-VL yang sudah dipasang di Ollama."
+  example: "{enabled: true, model: 'qwen2.5vl:7b'}"
+  default: "{enabled: false}"
+"extraction.ocr.enabled":
+  en: "Turn on reading of scanned pages with a local Ollama vision model. Off = scanned pages are listed as needing OCR and are not translated."
+  id: "Nyalakan pembacaan halaman scan dengan model penglihatan Ollama lokal. Mati = halaman scan hanya dicatat perlu OCR dan tidak diterjemahkan."
+  example: "true"
+  default: "false"
+"extraction.ocr.endpoint":
+  en: "Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost)."
+  id: "Alamat Ollama lokal Anda. Demi privasi TAB hanya menerima alamat di komputer ini (127.0.0.1, localhost)."
+  example: "http://127.0.0.1:11434"
+  default: "http://127.0.0.1:11434"
+"extraction.ocr.model":
+  en: "Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`)."
+  id: "Nama model penglihatan yang terpasang di Ollama untuk membaca halaman scan (lihat `ollama list`)."
+  example: "qwen2.5vl:7b"
+  default: "null"
+"extraction.ocr.dpi":
+  en: "Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower."
+  id: "Ketajaman saat halaman diubah menjadi gambar untuk OCR. Lebih tinggi membaca huruf kecil lebih baik tapi lebih lambat."
+  example: "300"
+  default: "200"
+"export.formats":
+  en: "Which files you get when a book is finished. Pick any of: obsidian (notes vault), markdown, docx (Word), pdf, epub (e-reader), html (web page), txt."
+  id: "File apa saja yang Anda dapat saat buku selesai. Pilih dari: obsidian (vault catatan), markdown, docx (Word), pdf, epub (e-reader), html (halaman web), txt."
+  example: "[obsidian, docx, pdf]"
+  default: "[obsidian]"
+"export.split":
+  en: "'book' = one file for the whole book. 'chapter' = one file per chapter (handy for long books)."
+  id: "'book' = satu file untuk seluruh buku. 'chapter' = satu file per bab (praktis untuk buku tebal)."
+  example: "chapter"
+  default: "book"
+"export.bilingual":
+  en: "Show the original text under every translated paragraph, so you can compare them while reading."
+  id: "Tampilkan teks asli di bawah setiap paragraf terjemahan, supaya Anda bisa membandingkannya sambil membaca."
+  example: "true"
+  default: "false"
+"export.figures":
+  en: "Copy the book's pictures and tables into the output and place each one in the section it belongs to, with its caption."
+  id: "Salin gambar dan tabel buku ke hasil terjemahan dan tempatkan masing-masing di bagian yang sesuai, beserta keterangannya."
+  example: "false"
+  default: "true"
+"export.layout_fix":
+  en: "After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'."
+  id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar terputus, judul kosong atau dobel, gambar dobel, blok kode tak sengaja) dan memperbaiki yang aman. Tidak ada kata yang diubah; aslinya disimpan di .layout-backup. Sisa masalah dicatat di '00 - Layout report.md'."
+  example: "false"
+  default: "true"
+"export.highlight":
+  en: "Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading."
+  id: "Sorot dosis, frekuensi, dan angka bersatuan lainnya, serta tebalkan kata peringatan, supaya bagian penting mudah terlihat saat membaca."
+  example: "false"
+  default: "true"
+"export.visual_check":
+  en: "After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default."
+  id: "Setelah ekspor, perlihatkan beberapa contoh bagian catatan, digambar seperti yang dilihat pembaca, ke AI pemeriksa gambar (roles.vision) dan catat kerusakan tampilan yang terlihat di '00 - Visual check.md'. Memakai beberapa panggilan AI vision per buku; bawaan mati."
+  example: "true"
+  default: "false"
+
+"extraction.repair_text":
+  en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
+  id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, font simbol yang terbaca sebagai huruf, kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
+  example: "false"
+  default: "true"
+
+"providers.<id>.kind":
+  en: "Which AI tool or service this entry is: claude_code, codex, opencode, hermes, gemini_cli, ollama, openai_compatible, anthropic_api, gemini_api and more. Run `tab providers` to see them all."
+  id: "Jenis alat atau layanan AI untuk entri ini: claude_code, codex, opencode, hermes, gemini_cli, ollama, openai_compatible, anthropic_api, gemini_api, dan lainnya. Jalankan `tab providers` untuk melihat semuanya."
+  example: "opencode"
+  default: "(required)"
+"providers.<id>.enabled":
+  en: "Switch this AI tool on or off. TAB never uses a tool that is switched off."
+  id: "Nyalakan atau matikan alat AI ini. TAB tidak pernah memakai alat yang dimatikan."
+  example: "true"
+  default: "false"
+"providers.<id>.endpoint":
+  en: "Web address of an AI server, only for server-based tools (Ollama, LM Studio, OpenRouter...). Addresses starting with http://127.0.0.1 stay on your own computer."
+  id: "Alamat web server AI, hanya untuk alat berbasis server (Ollama, LM Studio, OpenRouter...). Alamat yang diawali http://127.0.0.1 tetap di komputer Anda sendiri."
+  example: "http://127.0.0.1:11434"
+  default: "depends on the tool"
+"providers.<id>.api_key_env":
+  en: "The NAME of the environment variable that holds your API key (not the key itself). Keys are never stored in the settings file."
+  id: "NAMA variabel lingkungan yang menyimpan API key Anda (bukan key-nya). Key tidak pernah disimpan di file pengaturan."
+  example: "OPENROUTER_API_KEY"
+  default: "null"
+"providers.<id>.preset":
+  en: "A known online service, so you do not have to type its address: openai, openrouter, opencode_go, deepseek, mistral, groq, together, fireworks, xai, lm_studio, llama_cpp, vllm, localai."
+  id: "Layanan online yang sudah dikenal, supaya Anda tidak perlu mengetik alamatnya: openai, openrouter, opencode_go, deepseek, mistral, groq, together, fireworks, xai, lm_studio, llama_cpp, vllm, localai."
+  example: "openrouter"
+  default: "null"
+"providers.<id>.executable":
+  en: "Full path to the tool's program, only needed if TAB cannot find it by itself."
+  id: "Lokasi lengkap program alat tersebut, hanya perlu jika TAB tidak bisa menemukannya sendiri."
+  example: "C:/Tools/opencode.exe"
+  default: "found automatically"
+
+"roles.translator.route":
+  en: "Which AI writes the translation, written as tool:model. Use 'default' as the model to let the tool pick its own."
+  id: "AI yang menulis terjemahan, ditulis sebagai alat:model. Pakai 'default' sebagai model agar alat memilih modelnya sendiri."
+  example: "opencode:opencode/subq-savant-1.4-free"
+  default: "null (must be chosen)"
+"roles.translator.fallbacks":
+  en: "Backup AIs to use, in order, if the translator is unavailable or out of quota. TAB never switches to a backup you did not list."
+  id: "AI cadangan yang dipakai berurutan jika penerjemah tidak tersedia atau kuotanya habis. TAB tidak pernah pindah ke cadangan yang tidak Anda daftarkan."
+  example: "['codex:gpt-6-luna']"
+  default: "[]"
+"roles.reviewer_1.route":
+  en: "The AI that checks the translation against the original and reports mistakes. Picking a different AI than the translator catches more errors."
+  id: "AI yang membandingkan terjemahan dengan teks asli dan melaporkan kesalahan. Memilih AI yang berbeda dari penerjemah menangkap lebih banyak kesalahan."
+  example: "codex:gpt-6-luna"
+  default: "null (must be chosen)"
+"roles.reviewer_1.fallbacks":
+  en: "Backup AIs for the first reviewer, used in order only when it is unavailable."
+  id: "AI cadangan untuk pemeriksa pertama, dipakai berurutan hanya jika pemeriksa itu tidak tersedia."
+  example: "['opencode:opencode/deepseek-v4.1-flash-free']"
+  default: "[]"
+"roles.reviewer_2.route":
+  en: "An optional second, independent reviewer. It never sees the first reviewer's opinion. Recommended for medical and academic books."
+  id: "Pemeriksa kedua yang independen (opsional). Ia tidak pernah melihat pendapat pemeriksa pertama. Disarankan untuk buku medis dan akademik."
+  example: "opencode:opencode/deepseek-v4.1-flash-free"
+  default: "null"
+"roles.reviewer_2.fallbacks":
+  en: "Backup AIs for the second reviewer, used in order only when it is unavailable."
+  id: "AI cadangan untuk pemeriksa kedua, dipakai berurutan hanya jika pemeriksa itu tidak tersedia."
+  example: "[]"
+  default: "[]"
+"roles.judge.route":
+  en: "An optional AI that decides when reviewers disagree, using only the original text as evidence. Without a judge, serious findings are always repaired."
+  id: "AI opsional yang memutuskan saat para pemeriksa berbeda pendapat, hanya berdasarkan teks asli. Tanpa hakim, temuan serius selalu diperbaiki."
+  example: "claude_code:claude-opus-5-5"
+  default: "null"
+"roles.vision.route":
+  en: "An optional AI that can look at pictures. After export it checks every cropped figure and table on numbered contact sheets and names the bad ones (cut off, junk, body text, duplicate); TAB then fixes them locally. Leave empty to use only the free automatic checks. Works with codex, opencode, ollama (vision model), openai_compatible, anthropic_api and gemini_api."
+  id: "AI opsional yang bisa melihat gambar. Setelah ekspor, AI ini memeriksa setiap potongan gambar dan tabel pada lembar bernomor lalu menyebut yang rusak (terpotong, sampah, berisi teks badan, dobel); TAB lalu memperbaikinya secara lokal. Kosongkan untuk hanya memakai pemeriksaan otomatis gratis. Bisa dengan codex, opencode, ollama (model vision), openai_compatible, anthropic_api, dan gemini_api."
+  example: "codex:gpt-6-luna"
+  default: "null"
+"roles.vision.fallbacks":
+  en: "Backup AIs for the crop checker, used in order only when it is unavailable."
+  id: "AI cadangan untuk pemeriksa potongan gambar, dipakai berurutan hanya jika tidak tersedia."
+  example: "[]"
+  default: "[]"
+"roles.layout.route":
+  en: "An optional AI that tidies the STRUCTURE of notes the automatic layout fixes could not solve (bullet levels, headings stuck to paragraphs). A fix is accepted only if every word stays exactly the same."
+  id: "AI opsional yang merapikan STRUKTUR catatan yang tidak bisa diselesaikan perbaikan layout otomatis (tingkat butir, judul yang menempel di paragraf). Perbaikan hanya diterima jika semua kata tetap persis sama."
+  example: "opencode:opencode/deepseek-v4.1-flash-free"
+  default: "null"
+"roles.layout.fallbacks":
+  en: "Backup AIs for the layout fixer, used in order only when it is unavailable."
+  id: "AI cadangan untuk perapi layout, dipakai berurutan hanya jika tidak tersedia."
+  example: "[]"
+  default: "[]"
+"roles.judge.fallbacks":
+  en: "Backup AIs for the judge, used in order only when the judge is unavailable."
+  id: "AI cadangan untuk hakim, dipakai berurutan hanya jika hakim tidak tersedia."
+  example: "[]"
+  default: "[]"
+
+"orchestration.max_workers":
+  en: "How many parts of the book are worked on at the same time. More is faster but uses quota faster. Empty = taken from the profile."
+  id: "Berapa bagian buku yang dikerjakan bersamaan. Lebih banyak berarti lebih cepat, tapi kuota lebih cepat habis. Kosong = mengikuti profil."
+  example: "2"
+  default: "null (from profile)"
+"orchestration.timeout_seconds":
+  en: "How long TAB waits for one AI answer before trying again."
+  id: "Berapa lama TAB menunggu satu jawaban AI sebelum mencoba lagi."
+  example: "900"
+  default: "600"
+"orchestration.retry_limit":
+  en: "How many times TAB retries after a temporary problem such as a dropped connection."
+  id: "Berapa kali TAB mencoba ulang setelah masalah sementara, misalnya koneksi terputus."
+  example: "3"
+  default: "2"
+"orchestration.max_repair_iterations":
+  en: "How many fix-and-recheck rounds a part gets. If problems remain after that, TAB stops and asks you instead of pretending it is fine."
+  id: "Berapa putaran perbaiki-lalu-periksa ulang untuk satu bagian. Jika masih bermasalah setelahnya, TAB berhenti dan bertanya kepada Anda, bukan pura-pura beres."
+  example: "3"
+  default: "2"
+"orchestration.lease_seconds":
+  en: "Safety lock that stops two TAB windows from working on the same book at once. You rarely need to change it."
+  id: "Kunci pengaman agar dua jendela TAB tidak mengerjakan buku yang sama bersamaan. Jarang perlu diubah."
+  example: "900"
+  default: "900"
+
+"quality.reviewers":
+  en: "How many independent reviewers check every part: 1 or 2. Empty = taken from the profile."
+  id: "Jumlah pemeriksa independen untuk tiap bagian: 1 atau 2. Kosong = mengikuti profil."
+  example: "2"
+  default: "null (from profile)"
+"quality.block_on_unresolved":
+  en: "If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished."
+  id: "Jika masalah serius tidak bisa diperbaiki, tahan bagian itu untuk Anda putuskan, alih-alih mengekspornya sebagai selesai."
+  example: "true"
+  default: "true"
+
+"quality.review_mode":
+  en: "Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). The medical profile always uses 'all'."
+  id: "Bagian mana yang dibaca AI pemeriksa. 'all' = semua bagian (paling aman). 'risk' = hanya bagian berisi angka, dosis, peringatan, atau yang ditandai pemeriksaan otomatis (hemat kuota). 'flagged' = hanya bagian yang ditandai pemeriksaan otomatis (paling hemat). Profil medical selalu memakai 'all'."
+  example: "risk"
+  default: "all"
+
+"budget.max_ai_calls_per_book":
+  en: "Stop and pause after this many AI requests for one book. A simple way to protect your quota. Empty = no limit."
+  id: "Berhenti dan jeda setelah sejumlah permintaan AI ini untuk satu buku. Cara mudah menjaga kuota. Kosong = tanpa batas."
+  example: "200"
+  default: "null"
+"budget.max_usd_per_book":
+  en: "Pause when the reported cost for one book reaches this many US dollars. Only works for tools that report prices."
+  id: "Jeda saat biaya yang dilaporkan untuk satu buku mencapai sekian dolar AS. Hanya berlaku untuk alat yang melaporkan harga."
+  example: "5"
+  default: "null"
+"budget.confirm_before_start":
+  en: "Ask 'Continue? [y/N]' with an estimate before translating a new book."
+  id: "Tanyakan 'Lanjut? [y/N]' beserta perkiraan sebelum menerjemahkan buku baru."
+  example: "false"
+  default: "true"
+
+"privacy.cloud_document_transfer":
+  en: "Allow book text to be sent to online AI services (Claude Code, Codex, OpenCode, Hermes, online APIs). Off = only AI running on your own computer may read your book. TAB refuses to start if an online AI is chosen while this is off."
+  id: "Izinkan teks buku dikirim ke layanan AI online (Claude Code, Codex, OpenCode, Hermes, API online). Mati = hanya AI di komputer Anda sendiri yang boleh membaca buku. TAB menolak mulai jika AI online dipilih saat pengaturan ini mati."
+  example: "true"
+  default: "false"
+"privacy.telemetry":
+  en: "TAB never sends usage statistics anywhere. This switch exists only to state that clearly; it stays off."
+  id: "TAB tidak pernah mengirim statistik penggunaan ke mana pun. Pengaturan ini hanya untuk menegaskan hal itu; tetap mati."
+  example: "false"
+  default: "false"

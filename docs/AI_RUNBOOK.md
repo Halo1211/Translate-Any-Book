@@ -1,0 +1,61 @@
+# AI assistant runbook
+
+This is the operating guide for an AI assistant helping someone who may not know programming. Use plain words, explain what each step does, and do not invent TAB commands or settings. Check `tab --help` or the matching `tab <command> --help` when uncertain.
+
+## Install and configure
+
+1. Identify the user's operating system and the TAB project folder. On Windows, use `install.bat` or `install.ps1`; on Linux or macOS, use `install.sh`. Installers keep a Python environment beside the project. If Python is missing, explain the installer message rather than guessing.
+2. Run `tab doctor`. Explain any missing tools or invalid settings. Do not claim an AI tool is present unless doctor reports it.
+3. Run `tab setup`. Discuss target language, translation profile, provider, and model choices with the user. Do not silently choose a paid or cloud provider.
+4. Before a cloud service receives book text, explain that the text is sent to that provider and ask for explicit permission. Free online models may store prompts or use them to improve services. Never set `privacy.cloud_document_transfer` to true without the user's explicit yes.
+5. Review the intended models and roles with the user. A model label alone does not establish quality, privacy, or price. `tab models` may list available model IDs.
+
+## Run a translation
+
+First run `tab plan "book-file-path"`. Planning reads and estimates the book but makes no AI calls. Show the user the title, chapter count, warnings, chunk estimate, and approximate AI call range. Ask them to confirm that the plan and privacy choices are acceptable.
+
+Run a small real test first: `tab start "book-file-path" --limit 3` or, when the user prefers a chapter, `tab start "book-file-path" --chapters N`. The first option processes up to three chunks; the second selects chapter numbers, which can be inspected with `tab plan --chapters N`. Both make real provider calls. State this clearly and confirm before starting.
+
+Use `tab status` to explain progress and the next step. If work is paused or incomplete, explain that it can be continued with `tab resume`. Completed work is saved.
+
+## Human review and export
+
+Run `tab review` to show items that need a human decision. Explain each finding in everyday language, including the source and translation when available. Never run `tab approve` or otherwise approve a finding on the user's behalf. Ask the user to decide after they understand it. `tab retry` sends blocked chunks for another repair attempt.
+
+When the user is satisfied, run `tab export`. The default export is Obsidian format. The user can choose Markdown, DOCX, PDF, EPUB, HTML, or TXT, split by book or chapter, and bilingual output. A normal export is blocked when the book gate has unresolved work. Do not bypass it. Only use `--allow-unverified` if the user explicitly asks after understanding that the output is marked as a draft.
+
+Run `tab coverage` to check source-to-extraction and extraction-to-translation coverage. Explain reported gaps rather than presenting a percentage as proof of correctness.
+
+## Privacy rules
+
+- Ask before sending any private book text to a cloud model. Even free online services may retain prompts.
+- Never put API key values in `settings.yaml`, a prompt, or a command. Settings should contain only the environment variable name, for example `api_key_env: OPENROUTER_API_KEY`.
+- Never change `privacy.cloud_document_transfer` without the user's explicit yes.
+- Prefer a local provider when the user requires that book text stay on the computer. Verify that all routed roles are local; a local translator with a cloud reviewer still sends text online.
+- TAB has no telemetry. The AI tools the user picks have their own privacy rules; mention that when choosing them.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Command succeeded. |
+| 1 | General error. |
+| 2 | Invalid settings or command usage. |
+| 3 | Paused, budget limit, or human action needed. |
+| 4 | Book gate failed, for example unresolved work or a coverage problem. |
+
+## Troubleshooting
+
+| What the user sees | What to explain and do |
+|---|---|
+| `tab` is not recognized | Open the project folder. Use its local wrapper (`tab.cmd` on Windows or `./tab` on Linux/macOS), or rerun the platform installer. |
+| Doctor reports a missing AI tool | The CLI tool may not be installed or discoverable. Help the user install/login to their chosen tool, then run `tab doctor` again. Do not request or copy their login token. |
+| Cloud provider is blocked by privacy settings | This protects book text from being sent online. Explain the provider route and ask for explicit permission before any change. |
+| Provider authentication or quota error | Explain the reported error. Have the user sign in through the provider's own tool or check account billing; do not ask them to paste a secret. |
+| Model list is empty | TAB may be unable to list models. Ask the user to check the provider, or enter the model ID they already know through setup. |
+| Book plan has extraction warnings | Show them to the user. Do not begin a full run until they understand likely missing or misread content. |
+| Review findings block export | Explain findings; let the user choose retry or manual approval. Never approve on their behalf. |
+| Translation was interrupted | Run `tab status`, then `tab resume` for the saved job. |
+| Coverage reports missing text or number mismatches | Point to the affected counts and investigate the source and extracted text before export. |
+
+For exact options, use `tab --help` and `tab <command> --help` from the installed version.

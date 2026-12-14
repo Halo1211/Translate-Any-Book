@@ -1,0 +1,214 @@
+"""Central settings: packaged defaults < settings.yaml < CLI overrides. Secrets only via env var names."""
+from __future__ import annotations
+
+import copy
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+SCHEMA_VERSION = 1
+EXPORT_FORMATS = ["obsidian", "markdown", "docx", "pdf", "epub", "html", "txt"]  # keep in sync with exporters.FORMATS
+
+# AI roles the engine can route. Deterministic roles (extraction, numeric check, export) have no model.
+AI_ROLES = {
+    "translator": {"required": True, "label_en": "Translator", "label_id": "Penerjemah"},
+    "reviewer_1": {"required": True, "label_en": "Independent reviewer 1", "label_id": "Pemeriksa independen 1"},
+    "reviewer_2": {"required": False, "label_en": "Independent reviewer 2", "label_id": "Pemeriksa independen 2"},
+    "judge": {"required": False, "label_en": "Consensus judge", "label_id": "Hakim konsensus"},
+    "vision": {"required": False, "label_en": "Crop checker (vision)", "label_id": "Pemeriksa potongan gambar (vision)"},
+    "layout": {"required": False, "label_en": "Layout fixer", "label_id": "Perapi layout"},
+}
+
+PROFILES = {
+    "potato": {"max_workers": 1, "reviewers": 1, "judge": "on_disagreement", "chunk_chars": 2500},
+    "economy": {"max_workers": 2, "reviewers": 1, "judge": "on_disagreement", "chunk_chars": 4000},
+    "balanced": {"max_workers": 3, "reviewers": 2, "judge": "on_disagreement", "chunk_chars": 4000},
+    "medical": {"max_workers": 2, "reviewers": 2, "judge": "on_disagreement", "chunk_chars": 3000},
+    "local_gpu": {"max_workers": 1, "reviewers": 1, "judge": "on_disagreement", "chunk_chars": 3000},
+}
+
+DEFAULTS: dict = {
+    "schema_version": SCHEMA_VERSION,
+    "interface_language": "en",
+    "workspace": "./workspace",
+    "banner": {"enabled": True, "color": True},
+    "translation": {
+        "source_language": "auto",
+        "target_language": "id",        # default Indonesian; any BCP-47 code or language name works
+        "mode": "natural",            # literal | natural | academic
+        "profile": "balanced",
+        "keep_terms_in_source_language": [],
+        "glossary": None,
+    },
+    "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
+                   "repair_pdf_reading_order": True, "repair_text": True,
+                   "ocr": {"enabled": False, "endpoint": "http://127.0.0.1:11434", "model": None, "dpi": 200}},
+    "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
+               "layout_fix": True, "highlight": True, "visual_check": False},
+    "providers": {},                   # id -> {kind, enabled, ...}
+    "roles": {r: {"route": None, "fallbacks": []} for r in AI_ROLES},
+    "orchestration": {"max_workers": None, "timeout_seconds": 600, "retry_limit": 2,
+                      "max_repair_iterations": 2, "lease_seconds": 900},
+    "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all"},
+    "budget": {"max_ai_calls_per_book": None, "max_usd_per_book": None, "confirm_before_start": True},
+    "privacy": {"cloud_document_transfer": False, "telemetry": False},
+}
+
+ALLOWED_TOP = set(DEFAULTS)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def deep_merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+@dataclass
+class Settings:
+    data: dict
+    path: Path | None
+
+    @property
+    def workspace(self) -> Path:
+        base = self.path.parent if self.path else Path.cwd()
+        return (base / self.data["workspace"]).resolve()
+
+    def profile(self) -> dict:
+        p = PROFILES.get(self.data["translation"]["profile"], PROFILES["balanced"])
+        o = self.data["orchestration"]
+        q = self.data["quality"]
+        return {**p,
+                "max_workers": o.get("max_workers") or p["max_workers"],
+                "reviewers": q.get("reviewers") or p["reviewers"]}
+
+    def route(self, role: str) -> tuple[str, str] | None:
+        r = (self.data["roles"].get(role) or {}).get("route")
+        return split_route(r) if r else None
+
+
+def split_route(route: str) -> tuple[str, str]:
+    """'opencode:opencode-go/glm-5.4' -> ('opencode', 'opencode-go/glm-5.4')."""
+    if ":" not in route:
+        raise ConfigError(f"route '{route}' must look like <provider_id>:<model>, e.g. opencode:opencode-go/glm-5.4")
+    pid, model = route.split(":", 1)
+    if not pid or not model:
+        raise ConfigError(f"route '{route}' is incomplete")
+    return pid, model
+
+
+def find_settings(explicit: str | None = None) -> Path | None:
+    if explicit:
+        return Path(explicit)
+    env = os.environ.get("TAB_SETTINGS")
+    if env:
+        return Path(env)
+    for cand in (Path.cwd() / "settings.yaml",):
+        if cand.exists():
+            return cand
+    return None
+
+
+def load(path: str | Path | None = None, overrides: dict | None = None) -> Settings:
+    p = find_settings(str(path) if path else None)
+    user = {}
+    if p and p.exists():
+        user = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        if not isinstance(user, dict):
+            raise ConfigError(f"{p} must contain a mapping")
+        from .settings_tools import migrate
+        user, notes = migrate(user)
+        for n in notes or []:
+            print(f"settings: {n}", file=sys.stderr)
+    data = deep_merge(DEFAULTS, user)
+    if overrides:
+        data = deep_merge(data, overrides)
+    s = Settings(data, p if p and p.exists() else p)
+    return s
+
+
+def validate(s: Settings, *, for_run: bool = False) -> list[str]:
+    """Return a list of human-readable problems (empty == valid)."""
+    d = s.data
+    errs = []
+    unknown = set(d) - ALLOWED_TOP
+    if unknown:
+        errs.append(f"unknown top-level keys: {', '.join(sorted(unknown))}")
+    if d.get("schema_version") != SCHEMA_VERSION:
+        errs.append(f"schema_version must be {SCHEMA_VERSION}")
+    t = d["translation"]
+    if t["mode"] not in ("literal", "natural", "academic"):
+        errs.append("translation.mode must be literal, natural or academic")
+    if t["profile"] not in PROFILES:
+        errs.append(f"translation.profile must be one of {', '.join(PROFILES)}")
+    bad = [f for f in d["export"].get("formats") or [] if f not in EXPORT_FORMATS]
+    if bad:
+        errs.append(f"export.formats: unknown {', '.join(bad)} (choose from {', '.join(EXPORT_FORMATS)})")
+    if d["export"].get("split", "book") not in ("book", "chapter"):
+        errs.append("export.split must be book or chapter")
+    if d["quality"].get("review_mode", "all") not in ("all", "risk", "flagged"):
+        errs.append("quality.review_mode must be all, risk or flagged")
+    from .providers import PROVIDER_KINDS
+    for pid, p in d["providers"].items():
+        if not isinstance(p, dict) or p.get("kind") not in PROVIDER_KINDS:
+            errs.append(f"providers.{pid}.kind must be one of {', '.join(sorted(PROVIDER_KINDS))}")
+        for k, v in (p or {}).items():
+            if k in ("api_key", "token", "password", "secret"):
+                errs.append(f"providers.{pid}.{k}: never store secrets here; use api_key_env with an environment variable name")
+    for role, r in d["roles"].items():
+        if role not in AI_ROLES:
+            errs.append(f"unknown role '{role}'")
+            continue
+        for route in [r.get("route")] + list(r.get("fallbacks") or []):
+            if not route:
+                continue
+            try:
+                pid, _ = split_route(route)
+            except ConfigError as e:
+                errs.append(f"roles.{role}: {e}")
+                continue
+            if pid not in d["providers"]:
+                errs.append(f"roles.{role}: provider '{pid}' is not defined under providers")
+            elif not d["providers"][pid].get("enabled", False):
+                errs.append(f"roles.{role}: provider '{pid}' is disabled")
+    if for_run:
+        if not t.get("target_language"):
+            errs.append("translation.target_language is not set (run: tab setup)")
+        need = ["translator"] + (["reviewer_1"] if s.profile()["reviewers"] >= 1 else []) \
+            + (["reviewer_2"] if s.profile()["reviewers"] >= 2 else [])
+        for role in need:
+            if not d["roles"].get(role, {}).get("route"):
+                errs.append(f"role '{role}' has no model assigned (run: tab setup)")
+        if not d["privacy"]["cloud_document_transfer"]:
+            from .providers import is_local_kind
+            for role in need + ["judge"]:
+                rt = s.route(role)
+                if rt and rt[0] in d["providers"] and not is_local_kind(d["providers"][rt[0]]):
+                    errs.append(f"role '{role}' uses cloud provider '{rt[0]}' but privacy.cloud_document_transfer is false")
+    return errs
+
+
+def redacted(s: Settings) -> dict:
+    d = copy.deepcopy(s.data)
+    for p in d["providers"].values():
+        env = p.get("api_key_env")
+        if env:
+            p["api_key_env"] = f"{env} ({'set' if os.environ.get(env) else 'NOT set'})"
+    return d
+
+
+def save(s: Settings, path: Path) -> None:
+    from .safeio import atomic_write_text
+    header = ("# Translate Any Book settings. Edit with `tab setup` or by hand, then run `tab config validate`.\n"
+              "# Never put API keys here: use api_key_env (the NAME of an environment variable).\n")
+    atomic_write_text(path, header + yaml.safe_dump(s.data, sort_keys=False, allow_unicode=True))

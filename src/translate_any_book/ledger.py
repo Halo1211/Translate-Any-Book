@@ -1,0 +1,273 @@
+"""Durable job ledger (SQLite, WAL). Single source of truth for scheduler, CLI status and dashboard."""
+from __future__ import annotations
+
+import json
+import hashlib
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, title TEXT, source_path TEXT, source_sha256 TEXT, format TEXT,
+  target_language TEXT, settings_json TEXT, state TEXT, created REAL, updated REAL,
+  lease_owner TEXT, lease_until REAL);
+CREATE TABLE IF NOT EXISTS chunks(
+  job_id TEXT, id TEXT, seq INTEGER, chapter INTEGER, blocks_json TEXT, translation_json TEXT,
+  state TEXT, revision INTEGER DEFAULT 0, repairs INTEGER DEFAULT 0, note TEXT,
+  PRIMARY KEY(job_id, id));
+CREATE TABLE IF NOT EXISTS tasks(
+  id TEXT PRIMARY KEY, job_id TEXT, chunk_id TEXT, role TEXT, provider TEXT, model TEXT,
+  state TEXT, attempt INTEGER, revision INTEGER, prompt_sha256 TEXT, error TEXT, usage_json TEXT,
+  started REAL, ended REAL);
+CREATE TABLE IF NOT EXISTS findings(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, chunk_id TEXT, block_id TEXT, revision INTEGER,
+  source TEXT, reviewer TEXT, severity TEXT, problem TEXT, fix TEXT, status TEXT, decided_by TEXT,
+  rationale TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS events(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, ts REAL, type TEXT, data_json TEXT);
+CREATE INDEX IF NOT EXISTS ix_chunks_state ON chunks(job_id, state);
+CREATE INDEX IF NOT EXISTS ix_events_job ON events(job_id, seq);
+CREATE TABLE IF NOT EXISTS review_cache(key TEXT PRIMARY KEY, result_json TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS translation_memory(key TEXT NOT NULL, target_lang TEXT NOT NULL, translation_json TEXT NOT NULL,
+  PRIMARY KEY(key,target_lang));
+"""
+
+CHUNK_STATES = ("pending", "translated", "reviewing", "repairing", "passed", "blocked", "approved")
+DONE_STATES = ("passed", "approved")
+
+
+class Ledger:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False, timeout=30, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript(SCHEMA)
+        self._db.execute("INSERT OR IGNORE INTO meta VALUES('schema_version','1')")
+
+    def close(self):
+        self._db.close()
+
+    @contextmanager
+    def tx(self):
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._db
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def q(self, sql, args=()):
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    # ---------------------------------------------------------------- events
+    def event(self, job_id: str, type_: str, **data):
+        with self._lock:
+            self._db.execute("INSERT INTO events(job_id, ts, type, data_json) VALUES(?,?,?,?)",
+                             (job_id, time.time(), type_, json.dumps(data, ensure_ascii=False)))
+
+    def events(self, job_id: str, after: int = 0, limit: int = 500):
+        rows = self.q("SELECT * FROM events WHERE job_id=? AND seq>? ORDER BY seq LIMIT ?", (job_id, after, limit))
+        for r in rows:
+            r["data"] = json.loads(r.pop("data_json") or "{}")
+        return rows
+
+    # ---------------------------------------------------------------- jobs
+    @staticmethod
+    def plan_sha(chunks) -> str:
+        """Fingerprint of a chunk plan: which chunks, with which source blocks."""
+        h = hashlib.sha256()
+        for ch in chunks:
+            h.update(ch["id"].encode("utf-8") + b"\0" + chunk_source(ch).encode("utf-8") + b"\0")
+        return h.hexdigest()
+
+    def create_job(self, doc, chunks, target_language: str, settings: dict, force_new: bool = False) -> str:
+        """Idempotent: the same book, target language AND chunk plan resumes the existing job. A different plan
+        (other --chapters, or a newer extraction) is a new job; unchanged chunks still come from translation
+        memory. Regression 2026-12-14: identity ignored the plan, so `--chapters 12` after `--chapters 11`
+        silently resumed the chapter-11 job and `--redo` did nothing."""
+        if not force_new:
+            want = self.plan_sha(chunks)
+            for row in self.q("SELECT id FROM jobs WHERE source_sha256=? AND target_language=? AND "
+                              "state!='cancelled' ORDER BY created DESC", (doc.source_sha256, target_language)):
+                if self.plan_sha(self.chunks(row["id"])) == want:
+                    return row["id"]
+        job_id = "job-" + uuid.uuid4().hex[:10]
+        now = time.time()
+        with self.tx() as db:
+            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
+                       (job_id, doc.title, doc.source_path, doc.source_sha256, doc.format, target_language,
+                        json.dumps(settings, ensure_ascii=False), "planned", now, now))
+            for seq, ch in enumerate(chunks):
+                key = hashlib.sha256(chunk_source(ch).encode("utf-8")).hexdigest()
+                cached = db.execute("SELECT translation_json FROM translation_memory WHERE key=? AND target_lang=?",
+                                    (key, target_language)).fetchone()
+                db.execute("INSERT INTO chunks(job_id,id,seq,chapter,blocks_json,state) VALUES(?,?,?,?,?,?)",
+                           (job_id, ch["id"], seq, ch["chapter"], json.dumps(ch["blocks"], ensure_ascii=False),
+                            "translated" if cached else "pending"))
+                if cached:
+                    db.execute("UPDATE chunks SET translation_json=? WHERE job_id=? AND id=?",
+                               (cached[0], job_id, ch["id"]))
+        self.event(job_id, "job_created", title=doc.title, chunks=len(chunks), warnings=doc.warnings)
+        return job_id
+
+    def job(self, job_id: str) -> dict | None:
+        r = self.q("SELECT * FROM jobs WHERE id=?", (job_id,))
+        return r[0] if r else None
+
+    def jobs(self):
+        return self.q("SELECT * FROM jobs ORDER BY created DESC")
+
+    def set_job_state(self, job_id: str, state: str, **info):
+        with self.tx() as db:
+            db.execute("UPDATE jobs SET state=?, updated=? WHERE id=?", (state, time.time(), job_id))
+        self.event(job_id, "job_state", state=state, **info)
+
+    def acquire_lease(self, job_id: str, owner: str, seconds: int) -> bool:
+        """Exclusive run lease: prevents two schedulers working on the same job (split-brain)."""
+        now = time.time()
+        with self.tx() as db:
+            r = db.execute("SELECT lease_owner, lease_until FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if r and r["lease_owner"] and r["lease_owner"] != owner and (r["lease_until"] or 0) > now:
+                return False
+            db.execute("UPDATE jobs SET lease_owner=?, lease_until=? WHERE id=?", (owner, now + seconds, job_id))
+        return True
+
+    def renew_lease(self, job_id: str, owner: str, seconds: int):
+        with self.tx() as db:
+            db.execute("UPDATE jobs SET lease_until=? WHERE id=? AND lease_owner=?",
+                       (time.time() + seconds, job_id, owner))
+
+    def release_lease(self, job_id: str, owner: str):
+        with self.tx() as db:
+            db.execute("UPDATE jobs SET lease_owner=NULL, lease_until=NULL WHERE id=? AND lease_owner=?",
+                       (job_id, owner))
+
+    # ---------------------------------------------------------------- chunks
+    def chunks(self, job_id: str, states: tuple | None = None):
+        if states:
+            marks = ",".join("?" * len(states))
+            rows = self.q(f"SELECT * FROM chunks WHERE job_id=? AND state IN ({marks}) ORDER BY seq",
+                          (job_id, *states))
+        else:
+            rows = self.q("SELECT * FROM chunks WHERE job_id=? ORDER BY seq", (job_id,))
+        for r in rows:
+            r["blocks"] = json.loads(r.pop("blocks_json"))
+            r["translation"] = json.loads(r.pop("translation_json") or "null")
+        return rows
+
+    def update_chunk(self, job_id: str, chunk_id: str, **fields):
+        if "translation" in fields:
+            fields["translation_json"] = json.dumps(fields.pop("translation"), ensure_ascii=False)
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self.tx() as db:
+            db.execute(f"UPDATE chunks SET {cols} WHERE job_id=? AND id=?", (*fields.values(), job_id, chunk_id))
+        if "state" in fields:
+            self.event(job_id, "chunk_state", chunk=chunk_id, state=fields["state"],
+                       revision=fields.get("revision"))
+
+    def counts(self, job_id: str) -> dict:
+        rows = self.q("SELECT state, COUNT(*) n FROM chunks WHERE job_id=? GROUP BY state", (job_id,))
+        return {r["state"]: r["n"] for r in rows}
+
+    # ---------------------------------------------------------------- tasks
+    def start_task(self, job_id, chunk_id, role, provider, model, attempt, revision, prompt_sha) -> str:
+        tid = "t-" + uuid.uuid4().hex[:12]
+        with self.tx() as db:
+            db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,NULL)",
+                       (tid, job_id, chunk_id, role, provider, model, "running", attempt, revision, prompt_sha,
+                        time.time()))
+        self.event(job_id, "task_started", task=tid, chunk=chunk_id, role=role, provider=provider, model=model,
+                   attempt=attempt)
+        return tid
+
+    def finish_task(self, job_id, tid, state, usage=None, error=None):
+        with self.tx() as db:
+            db.execute("UPDATE tasks SET state=?, usage_json=?, error=?, ended=? WHERE id=?",
+                       (state, json.dumps(usage or {}), error, time.time(), tid))
+        self.event(job_id, "task_finished", task=tid, state=state, error=error, usage=usage or {})
+
+    def tasks(self, job_id: str, limit: int = 1000):
+        rows = self.q("SELECT * FROM tasks WHERE job_id=? ORDER BY started DESC LIMIT ?", (job_id, limit))
+        for r in rows:
+            r["usage"] = json.loads(r.pop("usage_json") or "{}")
+        return rows
+
+    def ai_calls(self, job_id: str) -> int:
+        return self.q("SELECT COUNT(*) n FROM tasks WHERE job_id=? AND provider!='deterministic'", (job_id,))[0]["n"]
+
+    def usage_totals(self, job_id: str) -> dict:
+        tot = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "cost_unknown_calls": 0,
+               "review_calls_avoided": sum(1 for e in self.events(job_id, limit=100000)
+                                            if e["type"] == "review_cache_hit")}
+        for t in self.tasks(job_id, 100000):
+            if t["provider"] == "deterministic":
+                continue
+            u = t["usage"]
+            tot["calls"] += 1
+            tot["input_tokens"] += u.get("input_tokens") or 0
+            tot["output_tokens"] += u.get("output_tokens") or 0
+            if u.get("cost_usd") is None:
+                tot["cost_unknown_calls"] += 1
+            else:
+                tot["cost_usd"] += u["cost_usd"]
+        tot["cost_usd"] = round(tot["cost_usd"], 6)
+        return tot
+
+    def get_review_cache(self, key):
+        rows = self.q("SELECT result_json FROM review_cache WHERE key=?", (key,))
+        return json.loads(rows[0]["result_json"]) if rows else None
+
+    def put_review_cache(self, key, result):
+        with self.tx() as db:
+            db.execute("INSERT OR IGNORE INTO review_cache VALUES(?,?,?)",
+                       (key, json.dumps(result, ensure_ascii=False), time.time()))
+
+    def save_translation_memory(self, key, target_lang, translation):
+        with self.tx() as db:
+            db.execute("INSERT OR REPLACE INTO translation_memory VALUES(?,?,?)",
+                       (key, target_lang, json.dumps(translation, ensure_ascii=False)))
+
+
+    # ---------------------------------------------------------------- findings (append-only status changes)
+    def add_finding(self, job_id, chunk_id, block_id, revision, source, reviewer, severity, problem, fix) -> int:
+        with self.tx() as db:
+            cur = db.execute("INSERT INTO findings(job_id,chunk_id,block_id,revision,source,reviewer,severity,"
+                             "problem,fix,status,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                             (job_id, chunk_id, block_id, revision, source, reviewer, severity, problem, fix,
+                              "open", time.time()))
+            fid = cur.lastrowid
+        self.event(job_id, "finding", id=fid, chunk=chunk_id, block=block_id, severity=severity, reviewer=reviewer)
+        return fid
+
+    def decide_finding(self, job_id, fid, status, decided_by, rationale=""):
+        with self.tx() as db:
+            db.execute("UPDATE findings SET status=?, decided_by=?, rationale=? WHERE id=?",
+                       (status, decided_by, rationale, fid))
+        self.event(job_id, "finding_decided", id=fid, status=status, by=decided_by)
+
+    def findings(self, job_id: str, chunk_id: str | None = None, status: str | None = None):
+        sql, args = "SELECT * FROM findings WHERE job_id=?", [job_id]
+        if chunk_id:
+            sql += " AND chunk_id=?"
+            args.append(chunk_id)
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        return self.q(sql + " ORDER BY id", tuple(args))
+
+
+def chunk_source(chunk):
+    blocks = [b if isinstance(b, dict) else {"id": None, "text": str(b)} for b in chunk["blocks"]]
+    return json.dumps([(b.get("id"), b.get("text", "")) for b in blocks],
+                      ensure_ascii=False, separators=(",", ":"))

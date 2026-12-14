@@ -1,0 +1,97 @@
+name: Indonesian
+short_ratio: 0.6
+
+negation: |
+  \b(?:tidak(?:nya)?|tak|tanpa|jangan|hindari|menghindari|dihindari|kontraindikasi\w*|dilarang|bukan|belum|tiada|gagal|kurangnya|ketiadaan|absen)\b
+
+soft_negation: ""
+not_negation: ""
+duration: ""
+
+operators:
+  - symbol: "≤"
+    pattern: |
+      tidak lebih dari|tidak melebihi|paling banyak|maksimal|maksimum|hingga|sampai|≤
+  - symbol: "≥"
+    pattern: |
+      tidak kurang dari|sekurang-kurangnya|paling sedikit|paling tidak|setidaknya|minimal|minimum|≥
+  - symbol: ">"
+    pattern: |
+      lebih dari|melebihi|di atas|>
+  - symbol: "<"
+    pattern: |
+      kurang dari|di bawah|<
+
+risk_regex: ""
+
+function_words:
+  - yang
+  - dan
+  - atau
+  - dengan
+  - untuk
+  - pada
+  - dalam
+  - dari
+  - adalah
+  - dapat
+  - harus
+  - tidak
+  - jika
+  - bila
+  - apabila
+  - ketika
+  - saat
+  - sebelum
+  - setelah
+  - oleh
+  - sebagai
+  - karena
+  - agar
+  - terhadap
+  - antara
+  - serta
+  - akan
+  - ini
+  - itu
+  - tersebut
+  - secara
+  - lebih
+  - juga
+  - hingga
+  - setiap
+  - anda
+  - di
+  - ke
+
+warning_words:
+  - waspada
+  - bahaya
+  - jangan
+  - hindari
+  - kontraindikasi
+  - segera
+  - darurat
+  - kritis
+  - "tidak boleh"
+  - hentikan
+
+measure_units:
+  - detik
+  - menit
+  - jam
+  - hari
+  - minggu
+  - bulan
+  - tahun
+  - kali
+  - tablet
+  - kapsul
+  - tetes
+  - semprot
+  - unit
+  - liter
+  - joule
+  - denyut
+  - napas
+  - sendok

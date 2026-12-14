@@ -1,0 +1,635 @@
+"""Layout team for exported Obsidian vaults.
+
+Three layers, all deterministic unless a provider is explicitly supplied:
+
+1. ``audit_markdown`` - ID'd structural checks (LAY001..LAY010).
+2. ``fix_markdown`` - safe automatic fixes; the word multiset of the note is
+   asserted to stay identical (a glued duplicate heading may lose its repeat once).
+3. ``ai_fix`` - optional AI structure fixer with the legacy word guard; accepted
+   answers are cached by the sha256 of the chunk.
+
+``run_layout_team`` ties them together for a whole vault: audit, fix in place
+(atomic write + backup under ``.layout-backup/``), optionally AI-fix leftover
+chunks, and write ``00 - Layout report.md``.
+
+The ideas are ported from the legacy ``legacy_layout_rules.py`` and
+``legacy_tim_layout.py``; the rules here are English-ID'd and self-contained.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from .providers import parse_json
+
+RULE_IDS = ("LAY001", "LAY002", "LAY003", "LAY004", "LAY005",
+            "LAY006", "LAY007", "LAY008", "LAY009", "LAY010")
+
+REPORT_NOTE = "00 - Layout report.md"
+BACKUP_DIR = ".layout-backup"
+
+_WORD = re.compile(r"\w+", re.UNICODE)
+_EMBED = re.compile(r"!\[\[([^\]]+)\]\]")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
+_EMPTY_HEADING = re.compile(r"^#{1,6}\s*$")
+_LIST = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_TABLE_ROW = re.compile(r"^\s*\|")
+_CODE_ACCIDENT = re.compile(r"^(?:\t| {4,})\S")
+_CAPTION = re.compile(r"^\*(?!\*)[^*].*\*\s*$")
+_DUP_PREFIX = re.compile(r"^(\w[\w'’.-]*(?:\s+\w[\w'’.-]*){1,5})\s+\1(?=\W|$)", re.IGNORECASE)
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".pdf"}
+
+
+# --------------------------------------------------------------------------------------------- helpers
+
+def _words(text: str) -> Counter:
+    """Word multiset used by the safety guards (image embeds are not words)."""
+    return Counter(w.lower() for w in _WORD.findall(_EMBED.sub(" ", text)))
+
+
+def _front_matter_end(lines: list[str]) -> int:
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return i
+    return -1
+
+
+def _skip_mask(lines: list[str]) -> list[bool]:
+    """True for YAML front matter and fenced code blocks (never edited)."""
+    skip = [False] * len(lines)
+    end = _front_matter_end(lines)
+    for i in range(end + 1):
+        skip[i] = True
+    in_code = False
+    for i, line in enumerate(lines):
+        if i <= end:
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            skip[i] = True
+            in_code = not in_code
+        elif in_code:
+            skip[i] = True
+    return skip
+
+
+def _prev_nonblank(lines: list[str], index: int) -> int | None:
+    j = index - 1
+    while j >= 0 and not lines[j].strip():
+        j -= 1
+    return j if j >= 0 else None
+
+
+def _next_nonblank(lines: list[str], index: int) -> int | None:
+    j = index + 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    return j if j < len(lines) else None
+
+
+def _starts_with_words(text: str, phrase: str) -> bool:
+    head = phrase.split()
+    body = text.split()
+    if not head or len(head) > len(body):
+        return False
+    norm = lambda tokens: [re.sub(r"^\W+|\W+$", "", t).lower() for t in tokens]  # noqa: E731
+    return norm(head) == norm(body[:len(head)])
+
+
+def _remove_prefix_once(text: str, phrase: str) -> tuple[str, Counter]:
+    head = phrase.split()
+    pattern = r"^\s*" + r"\s+".join(re.escape(w) for w in head) + r"\s*"
+    match = re.match(pattern, text, re.IGNORECASE)
+    if not match:
+        return text, Counter()
+    removed = _words(text[match.start():match.end()])
+    return text[match.end():], removed
+
+
+def _table_cells(row: str) -> list[str]:
+    text = row.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not text.endswith("\\|"):
+        text = text[:-1]
+    return re.split(r"(?<!\\)\|", text)
+
+
+# --------------------------------------------------------------------------------------------- audit
+
+def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
+    """Deterministic layout audit. Returns ``[{rule_id, line, detail}]`` sorted by line.
+
+    ``assets_dir`` (usually the vault root) enables LAY005: an embed whose file is
+    missing under that directory is reported as broken.
+    """
+    lines = md.splitlines()
+    skip = _skip_mask(lines)
+    findings: list[dict] = []
+
+    def add(rule_id: str, index: int, detail: str) -> None:
+        findings.append({"rule_id": rule_id, "line": index + 1, "detail": detail})
+
+    # LAY001 - a blank line splits one list in two.
+    for i, line in enumerate(lines):
+        if skip[i] or line.strip():
+            continue
+        if i and not lines[i - 1].strip():
+            continue  # report only the first blank line of a run
+        prev, nxt = _prev_nonblank(lines, i), _next_nonblank(lines, i)
+        if (prev is not None and nxt is not None
+                and _LIST.match(lines[prev]) and _LIST.match(lines[nxt])):
+            add("LAY001", i, "blank line breaks a list")
+
+    # LAY002 - empty heading ("###" without text).
+    for i, line in enumerate(lines):
+        if not skip[i] and _EMPTY_HEADING.match(line):
+            add("LAY002", i, "empty heading")
+
+    # LAY003 - heading glued to its paragraph / phrase repeated at line start.
+    glued_paragraphs: set[int] = set()
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _HEADING.match(line)
+        if not match or not match.group(2).strip():
+            continue
+        heading = match.group(2).strip()
+        j = _next_nonblank(lines, i)
+        if j is None or skip[j] or _HEADING.match(lines[j]):
+            continue
+        if lines[j].lstrip().startswith(("![[", "|", ">")):
+            continue
+        if _starts_with_words(lines[j], heading):
+            add("LAY003", i, f'paragraph repeats heading "{heading}"')
+            glued_paragraphs.add(j)
+    for i, line in enumerate(lines):
+        if skip[i] or i in glued_paragraphs or _HEADING.match(line):
+            continue
+        if line.lstrip().startswith(("![[", "|", ">")):
+            continue
+        match = _DUP_PREFIX.match(line)
+        if match:
+            add("LAY003", i, f'glued duplicate heading "{match.group(1)}"')
+
+    # LAY004 - the same image embed twice in one note.
+    seen_embeds: dict[str, int] = {}
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        for match in _EMBED.finditer(line):
+            target = match.group(1).split("|")[0].strip()
+            if target in seen_embeds:
+                add("LAY004", i, f'duplicate image embed "![[{target}]]" '
+                                 f"(first on line {seen_embeds[target] + 1})")
+            else:
+                seen_embeds[target] = i
+
+    # LAY005 - embed points at a file that does not exist in the assets dir.
+    if assets_dir is not None:
+        base = Path(assets_dir)
+        for i, line in enumerate(lines):
+            if skip[i]:
+                continue
+            for match in _EMBED.finditer(line):
+                target = match.group(1).split("|")[0].strip()
+                if not target or target.startswith(("http://", "https://")):
+                    continue
+                if Path(target).suffix.lower() not in _IMAGE_SUFFIXES:
+                    continue  # note embeds are not assets
+                if not (base / target).exists():
+                    add("LAY005", i, f'missing asset "{target}"')
+
+    # LAY006 - table rows with a different cell count than the header row.
+    i = 0
+    while i < len(lines):
+        if skip[i] or not _TABLE_ROW.match(lines[i]):
+            i += 1
+            continue
+        block = [i]
+        j = i + 1
+        while j < len(lines) and not skip[j] and _TABLE_ROW.match(lines[j]):
+            block.append(j)
+            j += 1
+        expected = len(_table_cells(lines[block[0]]))
+        for k in block[1:]:
+            got = len(_table_cells(lines[k]))
+            if got != expected:
+                add("LAY006", k, f"table row has {got} cells, expected {expected}")
+        i = j
+
+    # LAY007 - 4+ leading spaces outside a list render as an accidental code block.
+    for i, line in enumerate(lines):
+        if skip[i] or not _CODE_ACCIDENT.match(line) or _LIST.match(line):
+            continue
+        prev = _prev_nonblank(lines, i)
+        if prev is not None and _LIST.match(lines[prev]):
+            continue
+        add("LAY007", i, "4+ leading spaces outside a list render as code")
+
+    # LAY008 - heading level jump deeper than one.
+    previous_level = 1
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _HEADING.match(line)
+        if not match:
+            continue
+        level = len(match.group(1))
+        if level > previous_level + 1:
+            add("LAY008", i, f"heading level jumps from H{previous_level} to H{level}")
+        previous_level = level
+
+    # LAY009 - caption line without an image directly above it.
+    for i, line in enumerate(lines):
+        if skip[i] or not _CAPTION.match(line):
+            continue
+        prev = _prev_nonblank(lines, i)
+        if prev is None or not lines[prev].lstrip().startswith("![["):
+            add("LAY009", i, "caption without an image above it")
+
+    # LAY010 - very long list line (likely several merged list items).
+    for i, line in enumerate(lines):
+        if not skip[i] and _LIST.match(line) and len(line) > 600:
+            add("LAY010", i, f"very long list line ({len(line)} chars)")
+
+    findings.sort(key=lambda f: (f["line"], f["rule_id"]))
+    return findings
+
+
+# ---------------------------------------------------------------------------------------------- fixes
+
+def _fix_lay001(md: str) -> tuple[str, Counter]:
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if not skip[i] and not line.strip():
+            prev, nxt = _prev_nonblank(lines, i), _next_nonblank(lines, i)
+            if (prev is not None and nxt is not None and not skip[prev] and not skip[nxt]
+                    and _LIST.match(lines[prev]) and _LIST.match(lines[nxt])):
+                continue
+        out.append(line)
+    return "\n".join(out), Counter()
+
+
+def _fix_lay002(md: str) -> tuple[str, Counter]:
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    drop: set[int] = set()
+    for i, line in enumerate(lines):
+        if skip[i] or not _EMPTY_HEADING.match(line):
+            continue
+        drop.add(i)
+        # do not leave a double blank line behind
+        if i and not lines[i - 1].strip() and i + 1 < len(lines) and not lines[i + 1].strip():
+            drop.add(i + 1)
+    return "\n".join(line for i, line in enumerate(lines) if i not in drop), Counter()
+
+
+def _fix_lay003(md: str) -> tuple[str, Counter]:
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    lost: Counter = Counter()
+    glued: set[int] = set()
+    # heading on its own line, paragraph repeating it
+    for i, line in enumerate(lines):
+        if skip[i]:
+            continue
+        match = _HEADING.match(line)
+        if not match or not match.group(2).strip():
+            continue
+        heading = match.group(2).strip()
+        j = _next_nonblank(lines, i)
+        if j is None or skip[j] or _HEADING.match(lines[j]):
+            continue
+        if lines[j].lstrip().startswith(("![[", "|", ">")):
+            continue
+        if _starts_with_words(lines[j], heading):
+            lines[j], removed = _remove_prefix_once(lines[j], heading)
+            lost.update(removed)
+            glued.add(j)
+    # phrase repeated at the start of one line ("Abses otak Abses otak akibat ...")
+    for i, line in enumerate(lines):
+        if skip[i] or i in glued or _HEADING.match(line):
+            continue
+        if line.lstrip().startswith(("![[", "|", ">")):
+            continue
+        match = _DUP_PREFIX.match(line)
+        if not match:
+            continue
+        start2 = match.end() - len(match.group(1))
+        lost.update(_words(line[start2:match.end()]))
+        lines[i] = line[:start2].rstrip() + line[match.end():]
+    return "\n".join(lines), lost
+
+
+def _fix_lay004(md: str) -> tuple[str, Counter]:
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    seen: set[str] = set()
+    out: list[str] = []
+    skip_next_blank = False
+    for i, line in enumerate(lines):
+        if skip_next_blank and not line.strip():
+            skip_next_blank = False
+            continue
+        skip_next_blank = False
+        if skip[i]:
+            out.append(line)
+            continue
+        new = line
+        offset = 0
+        removed = False
+        for match in _EMBED.finditer(line):
+            target = match.group(1).split("|")[0].strip()
+            if target in seen:
+                start, end = match.start() + offset, match.end() + offset
+                new = new[:start] + new[end:]
+                offset -= match.end() - match.start()
+                removed = True
+            else:
+                seen.add(target)
+        if removed:
+            new = re.sub(r"[ \t]{2,}", " ", new).rstrip()
+            if not new.strip():
+                if out and not out[-1].strip():
+                    skip_next_blank = True
+                continue
+        out.append(new)
+    return "\n".join(out), Counter()
+
+
+def _fix_lay007(md: str) -> tuple[str, Counter]:
+    lines = md.split("\n")
+    skip = _skip_mask(lines)
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if (not skip[i] and _CODE_ACCIDENT.match(line) and not _LIST.match(line)):
+            prev = _prev_nonblank(lines, i)
+            if prev is None or not _LIST.match(lines[prev]):
+                line = line.lstrip(" \t")
+        out.append(line)
+    return "\n".join(out), Counter()
+
+
+_FIXERS = {
+    "LAY001": _fix_lay001,
+    "LAY002": _fix_lay002,
+    "LAY003": _fix_lay003,
+    "LAY004": _fix_lay004,
+    "LAY007": _fix_lay007,
+}
+_FIX_ORDER = ("LAY001", "LAY002", "LAY003", "LAY004", "LAY007")
+
+
+def fix_markdown(md: str) -> tuple[str, list[str]]:
+    """Apply the safe fixes (LAY001/002/003/004/007).
+
+    Returns ``(fixed_md, applied_rule_ids)``. The word multiset is asserted to
+    stay identical; LAY003 is the only rule allowed to lose words, and only the
+    once-repeated heading words it removed.
+    """
+    before = _words(md)
+    removed: Counter = Counter()
+    applied: list[str] = []
+    text = md
+    for rule_id in _FIX_ORDER:
+        new, lost = _FIXERS[rule_id](text)
+        if new != text:
+            applied.append(rule_id)
+            removed.update(lost)
+        text = new
+    after = _words(text)
+    extra = after - before
+    lost = before - after
+    assert not extra, f"layout fix added words: {dict(extra)}"
+    assert lost == removed, f"layout fix changed unexpected words: lost={dict(lost)} tracked={dict(removed)}"
+    return text, applied
+
+
+# ------------------------------------------------------------------------------------------------- AI
+
+_AI_CACHE: dict[str, str] = {}
+
+AI_PROMPT = """You fix ONLY the layout structure of one chunk of an Obsidian markdown note
+(translated from a book). Fix list levels and indentation, blank lines that break a list,
+standalone heading-like lines, empty headings, and a heading glued to its paragraph
+(drop the repeated heading words once). Join sentence fragments that clearly belong together.
+Do NOT change, add, remove or translate any word, except the once-repeated glued heading.
+Never touch lines containing ![[, lines starting with | or >, or caption lines *...*.
+If the chunk is already fine, return it exactly as it is.
+Reply with JSON only: {"md": "<fixed chunk>"}"""
+
+
+def clear_ai_cache() -> None:
+    """Forget accepted AI fixes (tests and long-running processes)."""
+    _AI_CACHE.clear()
+
+
+def _word_guard(old: str, new: str) -> bool:
+    """Legacy guard: identical words, or only a glued duplicate heading removed."""
+    a, b = _words(old), _words(new)
+    if a == b:
+        return True
+    if b - a:
+        return False
+    lost = a - b
+    return sum(lost.values()) <= 6 and all(v == 1 for v in lost.values())
+
+
+def _protected_lines(md: str) -> list[str]:
+    out = []
+    for line in md.splitlines():
+        stripped = line.strip()
+        if "![[" in line or stripped.startswith(("|", ">")) or _CAPTION.match(stripped):
+            out.append(line)
+    return out
+
+
+def ai_fix(md_chunk: str, provider, model: str, timeout: int = 120) -> str:
+    """Ask a provider for a structure-only rewrite of one chunk.
+
+    The answer is accepted only when the word multiset is unchanged (a glued
+    duplicate heading may disappear once) and protected lines are untouched.
+    Accepted answers are cached by sha256 of the chunk; anything else returns
+    the original chunk.
+    """
+    key = hashlib.sha256(md_chunk.encode("utf-8")).hexdigest()
+    if key in _AI_CACHE:
+        return _AI_CACHE[key]
+    prompt = AI_PROMPT + "\n\n<<<CHUNK\n" + md_chunk.rstrip("\n") + "\nCHUNK>>>"
+    try:
+        result = provider.run(model, prompt, timeout)
+        answer = parse_json(str(getattr(result, "text", result))).get("md")
+    except Exception:  # noqa: BLE001 - a broken AI answer must never break the note
+        return md_chunk
+    if not isinstance(answer, str) or not answer.strip():
+        return md_chunk
+    if not _word_guard(md_chunk, answer):
+        return md_chunk
+    if _protected_lines(md_chunk) != _protected_lines(answer):
+        return md_chunk
+    _AI_CACHE[key] = answer
+    return answer
+
+
+# ---------------------------------------------------------------------------------------------- vault
+
+def _chunks(text: str, size: int = 40) -> list[str]:
+    """Split at blank lines into chunks of roughly ``size`` lines (legacy behaviour)."""
+    out: list[str] = []
+    current: list[str] = []
+    for line in text.split("\n"):
+        current.append(line)
+        if len(current) >= size and not line.strip():
+            out.append("\n".join(current))
+            current = []
+    if current:
+        out.append("\n".join(current))
+    return out
+
+
+_AI_RULES = {"LAY001", "LAY002", "LAY003", "LAY004", "LAY007", "LAY008", "LAY009", "LAY010"}
+
+
+def _needs_ai(chunk: str) -> bool:
+    return any(f["rule_id"] in _AI_RULES for f in audit_markdown(chunk))
+
+
+def _ai_fix_text(text: str, fixer, budget: int) -> tuple[str, int]:
+    out: list[str] = []
+    sent = 0
+    for chunk in _chunks(text):
+        if sent >= budget or not chunk.strip() or not _needs_ai(chunk):
+            out.append(chunk)
+            continue
+        sent += 1
+        new = fixer(chunk)
+        if new and new != chunk:
+            # keep the chunk's own trailing blank lines so the note rejoins exactly
+            new = new.rstrip("\n") + chunk[len(chunk.rstrip("\n")):]
+        out.append(new or chunk)
+    return "\n".join(out), sent
+
+
+def _make_ai_fixer(ai):
+    if ai is None:
+        return None
+    if isinstance(ai, dict):
+        provider = ai.get("provider")
+        if provider is None:
+            raise ValueError("ai dict needs a 'provider'")
+        return lambda chunk: ai_fix(chunk, provider, ai.get("model", ""), int(ai.get("timeout", 120)))
+    if hasattr(ai, "run"):
+        return lambda chunk: ai_fix(chunk, ai, "", 120)
+    if callable(ai):
+        return ai
+    raise TypeError("ai must be None, a callable, a provider, or a dict with provider/model/timeout")
+
+
+def _read_note(path: Path) -> tuple[str, str]:
+    raw = path.read_bytes().decode("utf-8")
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    return raw.replace("\r\n", "\n"), newline
+
+
+def _atomic_write(path: Path, text: str, newline: str = "\n") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = text if newline == "\n" else text.replace("\n", newline)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".layout-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _render_report(report: dict) -> str:
+    totals = report["totals"]
+    lines = ["# Layout report", "",
+             f"- Vault: `{Path(report['vault']).name.split('.staging-')[-1].rsplit('-', 1)[0] if '.staging-' in str(report['vault']) else Path(report['vault']).name}`",
+             f"- Notes scanned: {totals['notes']}",
+             f"- Notes changed: {totals['changed']}",
+             f"- AI chunks sent: {totals['ai_chunks']}",
+             f"- Remaining findings: {totals['remaining']}", ""]
+    for entry in report["notes"]:
+        lines += [f"## {entry['note']}", ""]
+        if entry["fixed"]:
+            lines.append(f"- Fixed: {', '.join(entry['fixed'])}")
+        if entry["ai_chunks"]:
+            lines.append(f"- AI chunks: {entry['ai_chunks']}")
+        if entry["remaining"]:
+            for finding in entry["remaining"]:
+                lines.append(f"- {finding['rule_id']} (line {finding['line']}): {finding['detail']}")
+        else:
+            lines.append("- No remaining findings.")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def run_layout_team(vault_dir: str | Path, *, ai=None, max_ai_chunks: int = 20) -> dict:
+    """Audit an exported Obsidian vault, fix notes in place and write the layout report.
+
+    Deterministic fixes always run (atomic writes, the original note is copied to
+    ``<vault>/.layout-backup/``). When ``ai`` is given (a provider, a callable
+    chunk->chunk, or ``{"provider", "model", "timeout"}``), remaining flagged
+    chunks are offered to it, at most ``max_ai_chunks`` requests.
+    """
+    vault = Path(vault_dir)
+    if not vault.is_dir():
+        raise NotADirectoryError(str(vault))
+    backup_root = vault / BACKUP_DIR
+    fixer = _make_ai_fixer(ai)
+    ai_left = max(0, int(max_ai_chunks))
+    entries: list[dict] = []
+    totals = Counter()
+
+    notes = sorted(p for p in vault.rglob("*.md")
+                   if p.name != REPORT_NOTE and backup_root not in p.parents)
+    for note in notes:
+        rel = note.relative_to(vault).as_posix()
+        original, newline = _read_note(note)
+        text = original
+        applied: list[str] = []
+        for _ in range(3):
+            fixed, rules = fix_markdown(text)
+            applied.extend(rules)
+            if fixed == text:
+                break
+            text = fixed
+        ai_sent = 0
+        if fixer is not None and ai_left > 0:
+            text, ai_sent = _ai_fix_text(text, fixer, ai_left)
+            ai_left -= ai_sent
+        remaining = audit_markdown(text, assets_dir=vault)
+        changed = text != original
+        if changed:
+            backup = backup_root / rel
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():  # keep the first/original copy across runs
+                shutil.copy2(note, backup)
+            _atomic_write(note, text, newline)
+        entries.append({"note": rel, "fixed": sorted(set(applied)), "ai_chunks": ai_sent,
+                        "changed": changed, "remaining": remaining})
+        totals["changed"] += int(changed)
+        totals["remaining"] += len(remaining)
+        totals["ai_chunks"] += ai_sent
+
+    report = {"vault": str(vault),
+              "notes": entries,
+              "totals": {"notes": len(entries), "changed": totals["changed"],
+                         "remaining": totals["remaining"], "ai_chunks": totals["ai_chunks"]}}
+    _atomic_write(vault / REPORT_NOTE, _render_report(report), "\n")
+    return report

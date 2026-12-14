@@ -1,0 +1,13 @@
+name: Generic (language-independent only)
+short_ratio: 0.45
+
+negation: ""
+soft_negation: ""
+not_negation: ""
+duration: ""
+operators: []
+risk_regex: ""
+function_words: []
+warning_words: []
+
+measure_units: []

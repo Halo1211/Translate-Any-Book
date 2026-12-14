@@ -1,0 +1,131 @@
+name: English
+short_ratio: 0.6
+
+negation: |
+  \b(?:not|never|no(?!\.|\s*\d)|none|nor|neither|avoid\w*|contraindicat\w*|without|cannot|unable|un(?:responsive|conscious|witnessed|stable|safe|known|clear|necessary)\w*|in(?:adequate|effective|sufficient|appropriate|correct)\w*|absent|absence|lack\w*|fail\w*|[a-z]+n't)\b
+
+soft_negation: |
+  \b(?:un[a-z]{4,}|non-?[a-z]{3,}|[a-z]{3,}less|inab\w+|improper\w*|incomplete\w*|a(?:symptomatic|typical)|rather than|occult|refractory|absen\w*|presence or absence|insufficient\w*|imposs\w+|irrevers\w+|dis(?:able|continu|order)\w*|fail\w*|lack\w*|miss\w*|cannot|unable)\b
+
+not_negation: |
+  \bno matter\b|\bnot only\b
+
+duration: |
+  \bover\s+(?:the\s+(?:next|first|past)\s+)?\d+(?:[.,]\d+)?(?:\s*(?:to|-|–)\s*\d+(?:[.,]\d+)?)?\s*(?:sec|second|min|minute|hour|hr|h|day|week|month|year)s?\b
+
+operators:
+  - symbol: "≤"
+    pattern: |
+      \bno more than|\bnot more than|\bat most|\bup to|\bmaximum of|≤
+  - symbol: "≥"
+    pattern: |
+      \bno less than|\bnot less than|\bat least|\bminimum of|≥
+  - symbol: ">"
+    pattern: |
+      \bmore than|\bgreater than|\bover|\bexceed\w*|>
+  - symbol: "<"
+    pattern: |
+      \bless than|\bfewer than|\bunder|\bbelow|<
+
+risk_regex: |
+  \d|\b(?:dose|dosage|mg|mcg|joule|shock|compress\w*|ventilat\w*|breath\w*|epinephrine|amiodarone|infant|child|pregnan\w*|contraindicat\w*|avoid|never|not|do not|must|should|only|unless|except|if)\b
+
+function_words:
+  - the
+  - a
+  - an
+  - is
+  - are
+  - was
+  - were
+  - be
+  - been
+  - of
+  - to
+  - in
+  - on
+  - for
+  - with
+  - and
+  - or
+  - but
+  - that
+  - this
+  - these
+  - those
+  - by
+  - as
+  - from
+  - at
+  - it
+  - its
+  - they
+  - their
+  - you
+  - your
+  - can
+  - should
+  - must
+  - will
+  - would
+  - have
+  - has
+  - not
+  - than
+  - when
+  - while
+  - which
+  - into
+  - each
+
+warning_words:
+  - warn
+  - warning
+  - caution
+  - never
+  - avoid
+  - "do not"
+  - "must not"
+  - contraindicated
+  - critical
+  - urgent
+  - emergency
+  - immediately
+  - stop
+
+measure_units:
+  - second
+  - seconds
+  - minute
+  - minutes
+  - hour
+  - hours
+  - hr
+  - hrs
+  - day
+  - days
+  - week
+  - weeks
+  - month
+  - months
+  - year
+  - years
+  - times
+  - tablet
+  - tablets
+  - capsule
+  - capsules
+  - drop
+  - drops
+  - puff
+  - puffs
+  - unit
+  - units
+  - liter
+  - liters
+  - litre
+  - litres
+  - joule
+  - joules
+  - beats
+  - breaths

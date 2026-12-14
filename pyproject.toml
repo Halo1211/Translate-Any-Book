@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "translate-any-book"
+version = "0.1.0a1"
+description = "Translate whole books with the AI tools you already have (Claude Code, Codex, OpenCode, Hermes, Ollama, any OpenAI-compatible API) with independent review and audit trail."
+readme = "README.md"
+requires-python = ">=3.10"
+license-files = []
+dependencies = ["PyYAML>=6.0", "PyMuPDF>=1.24", "EbookLib>=0.18", "beautifulsoup4>=4.12"]
+classifiers = ["Development Status :: 3 - Alpha", "Environment :: Console", "Topic :: Text Processing :: Linguistic"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+tab = "translate_any_book.cli:main"
+translate-any-book = "translate_any_book.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+translate_any_book = ["assets/*.txt", "assets/*.png", "langpacks/*.yaml", "settings_help.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

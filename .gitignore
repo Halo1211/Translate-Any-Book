@@ -1,0 +1,18 @@
+# private / generated - never commit
+private/
+workspace/
+settings.yaml
+.env
+*.sqlite3
+*.err
+# environments
+.venv/
+.venv-*/
+.venv.broken-*/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+tab.cmd
+/tab
