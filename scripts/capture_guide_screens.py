@@ -167,6 +167,23 @@ def run_tab(args: list[str], settings: str) -> str:
     return mask(text)
 
 
+def capture_setup(out: Path, tmp: Path) -> None:
+    base = ["setup", "--non-interactive", "--target", "id", "--profile", "balanced",
+            "--translator", "claude_code:claude-opus-5",
+            "--reviewer", "opencode:opencode/deepseek-v4.1-flash-free",
+            "--reviewer2", "codex:gpt-6-luna", "--judge", "claude_code:claude-opus-5",
+            "--vision", "codex:gpt-6-luna", "--layout", "opencode:opencode/deepseek-v4.1-flash-free",
+            "--ocr-engine", "rapidocr", "--doclayout"]
+    for name, extra in (("02b-privacy-guard", []), ("02-setup", ["--allow-cloud"])):
+        with tempfile.TemporaryDirectory() as td:
+            args = base + extra
+            text = run_tab(args, str(Path(td) / "settings.yaml"))
+            page = tmp / f"{name}.html"
+            page.write_text(terminal_page("tab " + " ".join(args), text), encoding="utf-8")
+            shoot(page.as_uri(), out / f"{name}.png", 1050, min(1400, 165 + text.count("\n") * 22))
+            print("captured", name)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--settings", required=True)
@@ -231,16 +248,7 @@ def main() -> None:
 
     # setup wizard, in a scratch folder so no real settings are touched: first without consent (the privacy
     # guard refuses), then with --allow-cloud
-    base = ["setup", "--non-interactive", "--target", "id", "--translator", "codex:default",
-            "--reviewer", "claude_code:default"]
-    for name, extra in (("02b-privacy-guard", []), ("02-setup", ["--allow-cloud"])):
-        with tempfile.TemporaryDirectory() as td:
-            text = run_tab(base + extra, str(Path(td) / "settings.yaml")).replace(td, "C:\\Books")
-            page = tmp / f"{name}.html"
-            page.write_text(terminal_page("tab " + " ".join(a for a in base + extra if a != "--non-interactive"),
-                                          text), encoding="utf-8")
-            shoot(page.as_uri(), out / f"{name}.png", 980, min(1400, 80 + text.count("\n") * 21))
-            print("captured", name)
+    capture_setup(out, tmp)
 
     # real web dashboard
     env = {**os.environ, "TAB_NO_BANNER": "1", "PYTHONIOENCODING": "utf-8"}

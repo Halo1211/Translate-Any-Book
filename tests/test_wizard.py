@@ -1,8 +1,6 @@
 """Tests for hardware.py and wizard.py (Task F-2).
 
-The modules use relative imports, so every test builds a throwaway package: config.py and providers.py (the
-read-only contracts), hardware.py and wizard.py are copied into tmp_path/translate_any_book/ next to an empty
-__init__.py, and `translate_any_book.wizard` is imported from there.
+The modules use relative imports, so every test builds a throwaway package with the wizard and its dependencies.
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ import pytest
 import yaml
 
 HERE = Path(__file__).resolve().parent
-MODULES = ("config.py", "providers.py", "hardware.py", "wizard.py", "settings_tools.py")
+MODULES = ("config.py", "providers.py", "hardware.py", "wizard.py", "settings_tools.py", "ocr_engines.py")
 SECRET_KEYS = {"api_key", "token", "password", "secret"}
 HW = {"os": "Windows", "arch": "AMD64", "cpu_cores": 8, "ram_total_gb": 16.0, "ram_available_gb": 9.5,
       "gpus": [], "disk_free_gb": 120.5, "suggested_profile": "balanced",
@@ -270,6 +268,26 @@ def test_vendor_from_name(tab, name, vendor):
 
 
 # ============================================================================== wizard: non-interactive
+def test_non_interactive_configures_crop_and_layout_with_cloud_consent(tab, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    flags = dict(non_interactive=True, translator="ollama:qwen3.5:9b", reviewer="ollama:gemma3:12b",
+                 vision="codex:gpt-6-luna", layout="opencode:opencode/deepseek-v4.1-flash-free",
+                 ocr_engine="rapidocr", doclayout=True)
+
+    assert tab.wizard.run_wizard(ns(**flags)) == 2
+    assert not (tmp_path / "settings.yaml").exists()
+    errors = capsys.readouterr().err
+    assert "role 'vision'" in errors and "role 'layout'" in errors
+
+    assert tab.wizard.run_wizard(ns(**flags, allow_cloud=True)) == 0
+    data = yaml.safe_load((tmp_path / "settings.yaml").read_text(encoding="utf-8"))
+    assert data["roles"]["vision"]["route"] == flags["vision"]
+    assert data["roles"]["layout"]["route"] == flags["layout"]
+    assert data["extraction"]["ocr"]["enabled"]
+    assert data["extraction"]["ocr"]["engine"] == "rapidocr"
+    assert data["extraction"]["layout_detector"]["enabled"]
+
+
 def test_non_interactive_happy_path_writes_valid_yaml(tab, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     rc = tab.wizard.run_wizard(ns(non_interactive=True, translator="opencode:opencode-go/glm-5.4",

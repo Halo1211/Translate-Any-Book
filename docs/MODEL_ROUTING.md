@@ -1,5 +1,40 @@
 # Choosing which AI does which job
 
+## Choose models by role
+
+Run `tab models` and copy the exact model ID listed by your tool. For a first book, pick a translator and a
+reviewer. Add the other roles when you need them.
+
+| In setup | What it does | Example |
+|---|---|---|
+| `--translator` | Writes the translation | Claude Opus 5 in Claude Code |
+| `--reviewer` | Checks meaning, omissions, and numbers | DeepSeek V4.1 Flash in OpenCode |
+| `--reviewer2` | Gives a second opinion | GPT-6 Luna in Codex |
+| `--judge` | Resolves disputed findings | Claude Opus 5 in Claude Code |
+| `--vision` | Reviews pictures and cropped regions | GPT-6 Luna in Codex |
+| `--layout` | Suggests changes to note structure | DeepSeek V4.1 Flash in OpenCode |
+
+For books you can share with these providers, this example configures all six roles. Check model availability
+and account terms before using the command. Use only local routes for books that must stay on your computer.
+[Claude models](https://docs.anthropic.com/en/docs/about-claude/model-deprecations) · [OpenCode models](https://opencode.ai/docs/console/models/)
+
+```text
+tab setup --non-interactive --target id --profile balanced --translator claude_code:claude-opus-5 --reviewer opencode:opencode/deepseek-v4.1-flash-free --reviewer2 codex:gpt-6-luna --judge claude_code:claude-opus-5 --vision codex:gpt-6-luna --layout opencode:opencode/deepseek-v4.1-flash-free --ocr-engine rapidocr --doclayout --allow-cloud
+```
+
+If OpenCode is the only AI tool you have, use different models for translation and review, and a vision-capable
+model for crops. Both commands assume the selected local OCR engine and DocLayout-YOLO are installed first.
+[Install OCR and layout models](INSTALL.md#optional-local-ocr-and-layout-tools)
+
+```text
+tab setup --non-interactive --target id --translator opencode:opencode/deepseek-v4.1-flash-free --reviewer opencode:opencode/subq-savant-1.4-free --vision opencode:opencode/nemotron-3.5-super-vl-free --layout opencode:opencode/deepseek-v4.1-flash-free --ocr-engine rapidocr --doclayout --allow-cloud
+```
+
+Try the online example with the included synthetic book. Use `--allow-cloud` only after deciding the book may
+be sent to the configured services. To set a ceiling on translation and review requests before a run, use
+`tab config set budget.max_ai_calls_per_book 30`. Then run `tab auto "My Book.pdf"` to plan, translate, export,
+and check coverage.
+
 TAB gives each AI a **role**:
 
 | Role | Job | Needed? |

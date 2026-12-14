@@ -81,6 +81,9 @@ If `tab` is not found, use the always-available fallback from the TAB folder:
 
 ## Optional local OCR and layout tools
 
+The installer and setup wizard show where to find OCR instructions. After setup, use `tab auto "My Book.pdf"`
+to run the book workflow with your current settings.
+
 `tab doctor` reports the engines and models it can find. Install model files as a separate setup step so
 inference can run offline.
 
@@ -91,8 +94,10 @@ inference can run offline.
 | RapidOCR | Install `rapidocr==3.7.0` and `onnxruntime` in TAB's Python environment. Put the English PP-OCRv4 recognizer and dictionary in the package's `models` folder. This version bundles the detector and classifier. [Recognizer](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_infer.onnx) · [Dictionary](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_infer/en_dict.txt) |
 | DocLayout-YOLO | Install `doclayout-yolo` in `.venv-ocr` and put the DocStructBench weights in that environment's `models` folder. Enable `extraction.layout_detector.enabled` to use it for PDF crops. [Official weights](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench/blob/6ca187770140c08d9541a362670ad64b0f7f817f/doclayout_yolo_docstructbench_imgsz1024.pt) |
 
-Use `tab config explain extraction.ocr.engine` to choose an engine and `tab config set extraction.ocr.enabled true`
-to enable OCR. Planning reports scanned pages. OCR starts after you approve a translation run.
+Install the selected tools and weights before setup. Add `--ocr-engine rapidocr` (or `mineru`, `ollama`, or `auto`)
+to `tab setup` and add `--doclayout` for PDF crop detection. For Ollama, use `--ocr-model` with the installed OCR
+model's full ID. Run `tab doctor` to check availability, then `tab auto "My Book.pdf"`. TAB reads scanned pages
+after confirmation and uses the configured layout detector during export.
 
 ## What is in the TAB folder
 

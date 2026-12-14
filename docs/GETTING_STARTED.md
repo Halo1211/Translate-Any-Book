@@ -7,9 +7,23 @@ says exactly what to click or type, and shows a real picture of what you should 
 > you can skip most of this: open it in the TAB folder and paste one of the prompts in
 > [Let your AI do it for you](#let-your-ai-do-it-for-you).
 
-**Time needed:** about 30 minutes the first time. After that, starting a new book takes one minute.
+Installation takes a few minutes on many computers. Translating can take longer, depending on the book and the AI tool.
 
 The pictures were made on Windows. Notes for **macOS** and **Linux** are marked 🍎🐧.
+
+## Your first book in one run
+
+1. Follow Steps 1–6 to install the app, pick an AI tool, and put a copy of the book in the `books` folder.
+   You can follow the installer even if you have never written Python.
+2. In the TAB window, enter `tab auto "My Book.pdf"`, using your file's name. On macOS and Linux, use
+   `./tab auto "My Book.pdf"` from the TAB folder.
+3. Read the plan and confirm. If the PDF is made of pictures of pages, first set up OCR, which reads text in
+   those pictures. [Scanned PDF setup](INSTALL.md#optional-local-ocr-and-layout-tools)
+4. When the checks pass, enter `tab open` to find your translation. If TAB asks for a decision, run
+   `tab review`. After resolving the findings, run the same automatic command again to reuse progress.
+
+Steps 7–11 show the individual commands for readers who want more control. The optional book brief in Step 7
+is where you can approve preferred words and style before translating.
 
 ---
 
@@ -88,12 +102,12 @@ A browser window opens to sign in. When you are signed in, close the AI tool by 
 
 ## Step 2 — Install Translate Any Book
 
-**2a. Python.** TAB needs Python 3.10 or newer. Type `py --version` (🍎🐧 `python3 --version`). If you do not see
-`Python 3.10` or higher, download it from <https://www.python.org/downloads/> and run the installer (on Windows,
-tick **"Add python.exe to PATH"** if it is offered).
+**2a. Python.** Python is what runs TAB. You only need to install it once. Type `py --version` on Windows or
+`python3 --version` on macOS or Linux. If the command fails or shows an older version than 3.10, install Python
+3.10 or newer. On Windows, tick **Add python.exe to PATH** if offered. [Download Python](https://www.python.org/downloads/)
 
-**2b. Download TAB.** Open <https://github.com/Halo1211/Translate-Any-Book>, click the green **Code** button, then
-**Download ZIP**. Open your **Downloads** folder, right-click the ZIP and choose **Extract All…** Move the extracted
+**2b. Download TAB.** Open the [latest release](https://github.com/Halo1211/Translate-Any-Book/releases/latest)
+and download **Source code (zip)**. In **Downloads**, right-click the ZIP and choose **Extract All…** Move the extracted
 folder somewhere easy to find, for example `C:\Books\Translate-Any-Book` (🍎 your *Documents* folder).
 
 **2c. Run the installer.** Open the extracted folder and **double-click `install.bat`**. If Windows shows a blue
@@ -155,6 +169,10 @@ TAB asks a few simple questions. **Press Enter to accept the suggested answer** 
 At the end, TAB shows what it saved:
 
 ![The setup summary: language, translator, checker, privacy choice and next steps](images/02-setup.png)
+
+Start by choosing a translator and a reviewer. Use `tab models` to find the model names available through your
+tools. Add a picture reviewer for illustrated books and a layout editor for notes with complex structure.
+A second reviewer and a referee are optional. [Choosing models and a complete setup command](MODEL_ROUTING.md#choose-models-by-role)
 
 You can run `tab setup` again at any time to change your choices.
 

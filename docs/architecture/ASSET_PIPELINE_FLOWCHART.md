@@ -5,7 +5,9 @@ the optional **vision** checker uses an AI (and only when you set a `vision` rou
 
 ```mermaid
 flowchart TD
+    S["Optional setup: install OCR and layout models, then enable them in tab setup"]:::local
     A["📖 Book file"]:::io --> B["🧹 Extract text<br/>extraction.py · text_repair.py<br/>pdf_repair.py · watermark.py"]:::local
+    S -. "sets the options" .-> B
     A --> C["🖼️ Cut out pictures and tables<br/>assets.py<br/>rendered from the page, so labels and arrows stay"]:::local
     B -- "page has no text and OCR approved" --> O["🔎 Local OCR<br/>MinerU · DeepSeek-OCR-2 · RapidOCR"]:::ai
     O --> Q["Compare the second read<br/>retain uncertain pages and flag numbers"]:::check --> B

@@ -234,6 +234,8 @@ if ($DryRun) {
 }
 
 # ---------------------------------------------------------------- wizard -----
+Write-Host 'For scanned books, see docs/INSTALL.md#optional-local-ocr-and-layout-tools.'
+Write-Host 'OCR engines and model downloads are optional setup steps.'
 Write-Step 'Setup wizard'
 if ($NoWizard) {
     Write-Host 'Skipped (-NoWizard). You can run it later from this folder with: tab setup'
@@ -264,5 +266,6 @@ if ($DryRun) {
     Write-Host 'Done.' -ForegroundColor Green
     Write-Host 'To use TAB: double-click "Open-TAB.cmd" in this folder, then type for example: tab doctor'
     Write-Host 'In PowerShell, type .\tab instead of tab (for example: .\tab doctor).'
+    Write-Host 'After setup: tab auto "My Book.pdf" runs the whole workflow.'
 }
 exit 0

@@ -1,5 +1,18 @@
 # Panduan singkat (Bahasa Indonesia)
 
+## Cara paling singkat
+
+1. Ikuti Langkah 1–5 untuk memasang TAB dan menaruh salinan buku di folder `books`. Ikuti petunjuk installer
+   jika komputer meminta Python. Anda cukup menyalin perintah di panduan ini.
+2. Di jendela TAB, ketik `tab auto "Nama Buku.pdf"` dengan nama berkas Anda. Di macOS atau Linux, gunakan
+   `./tab auto "Nama Buku.pdf"` dari folder TAB.
+3. Baca rencananya, lalu konfirmasi. Jika halaman buku berupa foto, siapkan OCR agar TAB bisa membaca
+   tulisannya. [Cara memasang OCR](../INSTALL.md#optional-local-ocr-and-layout-tools)
+4. Setelah pemeriksaan lulus, ketik `tab open` untuk melihat hasil. Jika ada temuan, baca dengan `tab review`,
+   selesaikan yang diminta, lalu jalankan kembali perintah otomatis yang sama.
+
+Langkah 6–8 menjelaskan cara menjalankan setiap tahap secara terpisah.
+
 Panduan ini untuk Anda yang **belum pernah memakai terminal atau alat AI**. Ikuti langkahnya berurutan. Panduan
 lengkap bergambar (bahasa Inggris): [GETTING_STARTED.md](../GETTING_STARTED.md). Gambar di bawah adalah tangkapan
 layar asli.
@@ -47,6 +60,16 @@ Di folder TAB, **klik dua kali `Open-TAB.cmd`**. Semua perintah `tab …` diketi
 Ketik `tab doctor` untuk memeriksa komputer: alat AI yang Anda pasang harus bertuliskan **found**.
 
 ## Langkah 4 — Pilih AI dan bahasa
+
+Untuk mulai, pilih dua model. Penerjemah menulis hasilnya dan reviewer memeriksa makna, angka, serta bagian yang
+terlewat. Jalankan `tab models` untuk melihat nama model yang tersedia. Jika buku banyak gambar, tambahkan
+pemeriksa crop. Jika susunan catatannya rumit, tambahkan editor layout.
+[Contoh lengkap dengan nama model](../MODEL_ROUTING.md#choose-models-by-role)
+
+Setelah setup, jalankan `tab auto "Nama Buku.pdf"` untuk merencanakan, menerjemahkan, mengekspor, dan memeriksa cakupan.
+Untuk PDF hasil pindai, pasang model lokal terlebih dahulu, lalu tambahkan `--ocr-engine rapidocr --doclayout`
+saat menjalankan `tab setup`. OCR membaca halaman pindai sebelum terjemahan. DocLayout membantu menentukan
+area potongan gambar saat ekspor. [Pemasangan model lokal](../INSTALL.md#optional-local-ocr-and-layout-tools)
 
 Ketik `tab setup` dan jawab pertanyaannya. **Tekan Enter untuk memakai jawaban yang disarankan.** Bahasa tujuan
 bawaan adalah Bahasa Indonesia. Untuk memakai AI online, TAB harus mengirim potongan buku Anda ke perusahaan AI

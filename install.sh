@@ -183,6 +183,8 @@ else
 fi
 
 # ---------------------------------------------------------------- wizard -----
+printf '\nFor scanned books, see docs/INSTALL.md#optional-local-ocr-and-layout-tools.\n'
+printf 'OCR engines and model downloads are optional setup steps.\n'
 printf '\n==> Setup wizard\n'
 if [ "$NO_WIZARD" -eq 1 ]; then
     printf 'Skipped (--no-wizard). You can run it later with: ./tab setup\n'
@@ -203,6 +205,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     printf 'Dry run finished - no changes were made.\n'
 else
     printf 'Done.\n'
+    printf 'After setup: ./tab auto "My Book.pdf" runs the whole workflow.\n'
     printf 'To start TAB, run ./tab in this folder.\n'
 fi
 exit 0

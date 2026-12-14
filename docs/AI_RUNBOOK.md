@@ -22,8 +22,13 @@ Add `--json` to any command (for example `tab --json status`) for machine-readab
 3. Run `tab setup`. Discuss target language, translation profile, provider, and model choices with the user. Do not silently choose a paid or cloud provider.
 4. Before a cloud service receives book text, explain that the text is sent to that provider and ask for explicit permission. Free online models may store prompts or use them to improve services. Never set `privacy.cloud_document_transfer` to true without the user's explicit yes.
 5. Review the intended models and roles with the user. A model label alone does not establish quality, privacy, or price. `tab models` may list available model IDs.
+6. If the user plans to translate scanned PDFs, offer local OCR during setup. Use `tab doctor` to identify candidates and follow the installation guide for model files. MinerU and DocLayout-YOLO use `.venv-ocr`. RapidOCR Latin uses TAB's Python environment. DeepSeek-OCR-2 uses a local Ollama server. Enable OCR after the selected engine and its weights are ready. [Local OCR setup](INSTALL.md#optional-local-ocr-and-layout-tools)
 
 ## Run a translation
+
+If the user wants a single command, use `tab auto "My Book.pdf"`. It shows the plan, then translates, exports,
+and checks coverage using the current settings. Use `--yes` only after the user confirms the run. It uses an
+approved book brief when available. Analysis and approval of a new brief are separate steps.
 
 First run `tab plan "My Book.pdf"` (file name in the `books` folder, or a full path). Planning reads and estimates the book but makes no AI calls. Show the user the title, chapter count, warnings, chunk estimate, and approximate AI call range. Ask them to confirm that the plan and privacy choices are acceptable.
 

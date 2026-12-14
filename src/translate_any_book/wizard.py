@@ -45,7 +45,7 @@ ROLE_LABELS = {"translator": "Translator", "reviewer_1": "Checker", "reviewer_2"
                "judge": "Referee", "vision": "Picture checker", "layout": "Layout tidier"}
 NONE_WORDS = ("none", "skip", "no", "n", "0")
 ROLE_FLAGS = (("translator", "translator"), ("reviewer_1", "reviewer"), ("reviewer_2", "reviewer2"),
-              ("judge", "judge"))
+              ("judge", "judge"), ("vision", "vision"), ("layout", "layout"))
 NO_TOOLS_TEXT = (
     "No AI tools were found on this computer. TAB needs at least one AI tool to translate.",
     "You can install one of these, then run \"tab setup\" again:",
@@ -57,6 +57,8 @@ NEXT_STEPS = (
     "  1. tab plan <book>                 Look at the plan. No AI is used for this.",
     "  2. tab start <book> --limit 3      Translate only 3 small pieces, as a test.",
     "  3. tab start <book>                Translate the whole book.",
+    "  Or run tab auto <book> to plan, translate, export, and check coverage in one run.",
+    "  Choose or check model names with tab models. See docs/MODEL_ROUTING.md for examples.",
 )
 # Common languages. A name is stored as its code; unknown names and codes are stored exactly as typed.
 LANGUAGES = {
@@ -245,27 +247,25 @@ def _print_next_steps() -> None:
         print(line)
 
 
-def _print_ocr_offer(*, ollama_present: bool = False) -> None:
+def _print_ocr_offer() -> None:
     """Offer optional local OCR and show copyable, environment-isolated commands."""
+    from .ocr_engines import mineru_setup_commands, rapidocr_setup_command
+
     print()
     print("Optional scanned-book OCR (all OCR runs locally):")
-    print("  Create an OCR environment and install the optional engines:")
-    if os.name == "nt":
-        print("    python -m venv .venv-ocr")
-        print("    .\\.venv-ocr\\Scripts\\python.exe -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
-        print("    .\\.venv-ocr\\Scripts\\mineru-models-download.exe --tier standard")
-    else:
-        print("    python -m venv .venv-ocr")
-        print("    ./.venv-ocr/bin/python -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
-        print("    ./.venv-ocr/bin/mineru-models-download --tier standard")
-    print("  MinerU models are local; download the standard tier before OCR.")
-    print("  TAB runs `mineru telemetry disable` before using MinerU (you can also run it yourself).")
-    print("  Optional Ollama vision model:")
+    print("  MinerU runs in .venv-ocr. TAB starts its server with telemetry disabled:")
+    for command in mineru_setup_commands()[:-1]:
+        print(f"    {command}")
+    print("  TAB also runs mineru telemetry disable before parsing.")
+    print("  RapidOCR Latin runs in TAB's Python environment:")
+    print(f"    {rapidocr_setup_command()}")
+    print("    Install the English model and dictionary before running OCR.")
+    print("  DeepSeek-OCR-2 uses Ollama. Start its server with OLLAMA_NO_CLOUD=1:")
     print("    ollama pull hf.co/sabafallah/DeepSeek-OCR-2-GGUF:Q4_K_M")
-    print("  Then enable OCR with: tab config set extraction.ocr.enabled true")
-    print("  Engine choice: tab config set extraction.ocr.engine auto")
-    if ollama_present:
-        print("  Ollama is installed; its local model can read scanned pages.")
+    print("  DocLayout-YOLO uses local weights in .venv-ocr for PDF crops.")
+    print("  Setup and model files: docs/INSTALL.md#optional-local-ocr-and-layout-tools")
+    print("  Check installed tools with: tab doctor")
+    print("  Select OCR during setup with --ocr-engine and enable PDF crop detection with --doclayout.")
 
 
 def _report(obj: dict) -> None:
@@ -534,7 +534,6 @@ def _run_interactive(args, quick: bool) -> int:
                      if isinstance(x, dict) and x.get("installed") and x.get("kind") not in WIZARD_TOOLS})
     if extras:
         print(f"  Also found (this wizard does not set it up): {', '.join(extras)}.")
-    _print_ocr_offer(ollama_present="ollama" in found)
     print()
 
     # 2. target language
@@ -768,14 +767,37 @@ def _result(s, save_path: Path) -> dict:
 
 
 def _save_and_report(args, s, save_path: Path, show_rows: bool) -> int:
+    extraction = s.data["extraction"]
+    ocr = extraction["ocr"]
+    detector = extraction["layout_detector"]
+    engine = _arg(args, "ocr_engine")
+    model = _arg(args, "ocr_model")
+    doclayout = _arg(args, "doclayout")
+    if model and (engine or ocr.get("engine")) not in ("auto", "ollama"):
+        return _refuse(save_path, ["--ocr-model requires --ocr-engine ollama or auto."])
+    if engine:
+        ocr["enabled"] = engine != "off"
+        if engine != "off":
+            ocr["engine"] = engine
+    if model:
+        ocr["model"] = model
+    if doclayout is not None:
+        detector["enabled"] = doclayout
     config.save(s, save_path)
     if _arg(args, "json"):
-        _report(_result(s, save_path))
+        _report({**_result(s, save_path), "ocr": ocr, "layout_detector": detector})
         return EXIT_OK
     print()
     print(f"Done! Your settings are saved in: {save_path}")
     if show_rows:
         _print_rows(_summary_rows(s.data, save_path))
+    if ocr["enabled"] or detector["enabled"]:
+        print(f"  Local OCR: {ocr['engine'] if ocr['enabled'] else 'off'}"
+              + (f" ({ocr['model']})" if ocr["enabled"] and ocr.get("model") else ""))
+        print(f"  DocLayout-YOLO for PDF crops: {'enabled' if detector['enabled'] else 'off'}")
+        print("  Model files must be installed. Run tab doctor to check.")
+    else:
+        _print_ocr_offer()
     _print_next_steps()
     return EXIT_OK
 

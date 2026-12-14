@@ -111,6 +111,33 @@ def run_tab(tmp_path, *argv):
     return cli.main(["--settings", str(tmp_path / "s.yaml"), "--no-banner", *argv])
 
 
+def test_auto_translates_exports_and_checks_the_same_job(tmp_path, capsys):
+    write_cli_settings(tmp_path)
+    book = tmp_path / "sample.txt"
+    book.write_text("This synthetic document contains a complete sentence for checking translation coverage.",
+                    encoding="utf-8")
+
+    assert run_tab(tmp_path, "--json", "auto", str(book), "--yes") == cli.EXIT_OK
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert "planned chunk" in output.err
+    assert result["coverage_passed"] is True
+    assert result["coverage"]["translation_coverage_percent"] == 100
+    assert (Path(result["export"]["path"]) / "manifest.json").is_file()
+
+
+def test_auto_requires_confirmation_before_starting_an_unattended_run(tmp_path, monkeypatch, capsys):
+    write_cli_settings(tmp_path)
+    book = tmp_path / "sample.txt"
+    book.write_text("This synthetic document contains enough words to create a translation chunk.",
+                    encoding="utf-8")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    assert run_tab(tmp_path, "auto", str(book)) == cli.EXIT_PAUSED
+    assert "Add --yes" in capsys.readouterr().err
+    assert not (tmp_path / "ws" / "jobs").exists()
+
+
 # ------------------------------------------------------------------------------------ 1 (critical)
 class ScriptedReviewer(FakeProvider):
     """The first review reports both blocks; every later review is clean. Always answers reviewed_ids."""

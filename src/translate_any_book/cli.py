@@ -710,6 +710,7 @@ def cmd_lessons(args):
 def cmd_start(args):
     from .pipeline import Engine
     s = _settings(args)
+    auto = getattr(args, "auto", False)
     db = _ledger(s)
     looks_like_file = bool(args.book) and Path(args.book).suffix.lower() in (
         ".pdf", ".epub", ".docx", ".html", ".htm", ".md", ".markdown", ".txt")
@@ -733,6 +734,11 @@ def cmd_start(args):
         return EXIT_CONFIG
     if is_book:
         doc, chunks, est = _prepare(args, s)
+        if auto:
+            print(f"Plan: {doc.title} · {len(doc.chapters)} chapter(s) · {est['chunks']} planned chunk(s).",
+                  file=sys.stderr)
+            for warning in doc.warnings[:10]:
+                print(f"  ! {warning}", file=sys.stderr)
         if doc.format == "pdf" and s.data.get("extraction", {}).get("split_ratio_gate", True):
             from .pdf_repair import SPLIT_RATIO_THRESHOLD, split_candidates, split_ratio
             ratio = split_ratio(doc)
@@ -760,7 +766,7 @@ def cmd_start(args):
                     print(f"Re-translation guard: {changed}/{len(chunks)} chunks changed. Re-run with --allow-retranslate.",
                           file=sys.stderr)
                     return EXIT_PAUSED
-        if s.data["budget"].get("confirm_before_start", True) and not args.yes:
+        if (auto or s.data["budget"].get("confirm_before_start", True)) and not args.yes:
             if not _confirm_start(args, s, doc, est):
                 return EXIT_PAUSED
         # only now (confirmed): scanned pages may be read by the local vision model, before chunking and the job
@@ -775,9 +781,9 @@ def cmd_start(args):
                 doc, _continuation_reviewers(s), cache_path, selected_chapters=selected,
             )
             if repair_report["applied"]:
-                print(f"Verified and joined {len(repair_report['applied'])} source continuation(s).")
+                print(f"Verified and joined {len(repair_report['applied'])} source continuation(s).", file=sys.stderr)
             elif repair_report.get("pending"):
-                print("No continuation was changed: reviewers did not agree or were unavailable.")
+                print("No continuation was changed: reviewers did not agree or were unavailable.", file=sys.stderr)
             chunks = plan_chunks(doc, s.profile()["chunk_chars"])
             if selected:
                 chunks = [chunk for chunk in chunks if chunk["chapter"] in selected]
@@ -857,11 +863,19 @@ def cmd_start(args):
             if not quiet:
                 print(f"Book audit {'passed' if book_audit['gate']['passed'] else 'failed'}: "
                       f"{book_audit['report_path']}", file=sys.stderr)
-        if not quiet:
+        if not quiet and not (auto and args.json):
             print(f"Exported ({export_status}) to {r['path']}")
         preserved = (r.get("manifest") or {}).get("preserved_user_content") or {}
-        if preserved.get("conflicts") and not quiet:
+        if preserved.get("conflicts") and not quiet and not (auto and args.json):
             print(f"  kept {len(preserved['conflicts'])} edited file(s); generated candidates are beside them.")
+        if auto and export_status == "reviewed":
+            coverage, coverage_text, coverage_exit = _coverage_result(s, db, job_id, notes_dir=Path(r["path"]))
+            result_obj["coverage"] = coverage
+            result_obj["coverage_passed"] = coverage_exit == EXIT_OK
+            human_status += "\n" + coverage_text
+            if coverage_exit != EXIT_OK:
+                out(args, result_obj, human_status)
+                return coverage_exit
     out(args, result_obj, human_status)
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
@@ -871,6 +885,11 @@ def cmd_start(args):
         print("Export completion gate failed; see manifest.json and the saved audit report.", file=sys.stderr)
         return EXIT_GATE
     return EXIT_OK if finished else EXIT_PAUSED
+
+
+def cmd_auto(args):
+    args.book = str(_find_book(args.book, _settings(args)))
+    return cmd_start(args)
 
 
 def _bar(done, total, width=30):
@@ -1628,18 +1647,24 @@ def cmd_open(args):
 
 
 def cmd_coverage(args):
-    from .enrich import coverage_report
-    from .prepare import load_document, prepare_document
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
+    report, human, code = _coverage_result(s, db, jid)
+    out(args, report, human)
+    return code
+
+
+def _coverage_result(s, db, jid, *, notes_dir=None):
+    from .enrich import coverage_report
+    from .prepare import load_document, prepare_document
+
     doc = load_document(s.workspace / "jobs" / jid / "document.json")
     settings_data = getattr(s, "data", {})
     if doc is None:
         doc = prepare_document(db.job(jid)["source_path"], settings_data.get("extraction", {}), ocr=False)
-    notes_dir = None
     output_root = s.workspace / "output"
-    if output_root.is_dir():
+    if notes_dir is None and output_root.is_dir():
         for manifest_path in output_root.glob("*/manifest.json"):
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1678,7 +1703,7 @@ def cmd_coverage(args):
     else:
         ext_line = (f"Extraction: {r['extraction_coverage_percent']}% of {r['source_sentences']} source sentences "
                     f"found ({r['missing_from_extraction']} missing)")
-    out(args, r, ext_line + "\n"
+    human = (ext_line + "\n"
                  f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
                  f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)"
                  + _coverage_box_line(r.get("box_counts")))
@@ -1689,7 +1714,7 @@ def cmd_coverage(args):
                box_counts.get("missing") or box_counts.get("source") is None
                or (box_counts.get("source", 0) > 0 and box_counts.get("notes") is None)
            )))
-    return EXIT_GATE if bad else EXIT_OK
+    return r, human, EXIT_GATE if bad else EXIT_OK
 
 
 def _coverage_box_line(box_counts):
@@ -1807,6 +1832,13 @@ def build_parser():
     sp.add_argument("--reviewer")
     sp.add_argument("--reviewer2")
     sp.add_argument("--judge")
+    sp.add_argument("--vision", metavar="TOOL:MODEL", help="picture and crop reviewer for non-interactive setup")
+    sp.add_argument("--layout", metavar="TOOL:MODEL", help="note layout editor for non-interactive setup")
+    sp.add_argument("--ocr-engine", choices=["off", "auto", "mineru", "ollama", "rapidocr"],
+                    help="configure local OCR for scanned pages")
+    sp.add_argument("--ocr-model", help="installed local vision model for Ollama OCR")
+    sp.add_argument("--doclayout", action=argparse.BooleanOptionalAction,
+                    help="use installed DocLayout-YOLO weights for PDF crops")
     sp.add_argument("--profile")
     sp.add_argument("--allow-cloud", action="store_true")
     sp.set_defaults(fn=cmd_setup)
@@ -1840,6 +1872,11 @@ def build_parser():
     sp.add_argument("--allow-split-risk", action="store_true",
                     help="after inspecting the reported PDF paragraph pairs, override the split-ratio gate")
     sp.set_defaults(fn=cmd_start)
+    sp = sub.add_parser("auto", help="plan, translate, export and check coverage in one run")
+    sp.add_argument("book", help="book filename or path")
+    sp.add_argument("--yes", action="store_true", help="confirm the run without an interactive prompt")
+    sp.set_defaults(fn=cmd_auto, auto=True, export=True, limit=None, chapters=None,
+                    redo=False, allow_retranslate=False, allow_split_risk=False)
     sp = sub.add_parser("upgrade", help="re-read a changed job and reuse unchanged translations")
     sp.add_argument("job", nargs="?", help="job id or title")
     sp.add_argument("--yes", action="store_true", help="confirm any newly queued translation work")

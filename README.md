@@ -13,7 +13,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange.svg">
+  <img alt="Release 0.1.1" src="https://img.shields.io/badge/release-0.1.1-blue.svg">
 </p>
 
 <p align="center">
@@ -32,8 +32,6 @@ signed in to, translates the book piece by piece, has **every piece checked by a
 wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown or plain text.
 
 <p align="center">
-  <img src="docs/images/10-result-pdf.png" alt="A page of a translated PDF with a picture and its translated caption" width="45%">
-  &nbsp;
   <img src="docs/images/06-dashboard.png" alt="The local progress page" width="45%">
 </p>
 
@@ -41,64 +39,25 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
 
 ```mermaid
 flowchart TD
-    A["📖 <b>Your book</b><br/>PDF · EPUB · Word<br/>HTML · Markdown · TXT"]:::io
-    B["🧹 <b>Read &amp; tidy</b><br/>columns · boxes · joined tables<br/>pictures and captions"]:::step
-    O["🔎 <b>Read scanned pages locally</b><br/>MinerU · DeepSeek-OCR-2 · RapidOCR"]:::step
-    L["🧭 <b>Lead AI studies the book</b><br/>terms · style · names<br/>you approve it"]:::human
-    C["✂️ <b>Split</b><br/>into small pieces"]:::step
-    D["🤖 <b>Translate</b><br/>with your AI tool"]:::ai
-    M["🧠 <b>Lessons</b><br/>corrected terms are<br/>remembered"]:::ai
-    E{"🔍 <b>Check</b><br/>rules + AI checkers"}:::check
-    F["🛠️ <b>Repair</b><br/>only what is wrong"]:::ai
-    G["🙋 <b>You decide</b><br/>tab review"]:::human
-    H["✅ <b>Verified</b>"]:::ok
-    I["📦 <b>Export</b><br/>Word · PDF · EPUB<br/>HTML · Obsidian"]:::io
-    J["📊 <b>Book audit and coverage</b><br/>text · numbers · figures · boxes"]:::check
-    U["♻️ Upgrade extraction<br/>reuse verified translations"]:::step
-    P["✍️ Optional language polish"]:::ai
-    R["📚 Corpus run<br/>translate and audit multiple books"]:::step
-
-    A --> B --> L --> C --> D --> E
-    B -. "scan, after start approval" .-> O --> C
-    E -- "OK" --> H
-    E -- "problem" --> F --> E
-    F -. "learns" .-> M -. "next pieces" .-> D
-    E -- "still unsure<br/>after 2 repairs" --> G --> H
-    H --> I --> J
-    H -.-> P --> I
-    R --> B
-    U --> B
-
-    classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
-    classDef step fill:#6e7781,stroke:#424a53,color:#fff
-    classDef ai fill:#8250df,stroke:#512a97,color:#fff
-    classDef check fill:#bf8700,stroke:#7d4e00,color:#fff
-    classDef human fill:#cf222e,stroke:#82071e,color:#fff
-    classDef ok fill:#1a7f37,stroke:#0f5323,color:#fff
+    S["Set up a language and two AI roles"] --> B["Put a copy of the book in the books folder"]
+    B --> A["Run tab auto"]
+    A --> P["Read the plan and confirm"]
+    P --> Q{"Scanned pages and local OCR enabled?"}
+    Q -- Yes --> O["Read the scanned pages locally"]
+    Q -- No --> T["Translate and check each part"]
+    O --> T
+    T --> R{"All parts verified?"}
+    R -- "Needs your decision" --> H["Run tab review"]
+    H -- "After resolving the issue, run tab auto again" --> A
+    R -- Yes --> E["Place pictures, export, and check the finished book"]
+    E --> C{"Audit and coverage passed?"}
+    C -- Yes --> F["Run tab open to see the result"]
+    C -- "Findings reported" --> G["Read the audit or coverage report"]
 ```
 
-1. **Read and tidy.** TAB reads the book on your computer and repairs the layout: two-column pages, sentences
-   broken across pages, lists, tables (also tables continued on the next page) and pictures. Lines printed on
-   every page ("Downloaded from…") are removed.
-2. **Study the book.** The lead AI reads a sample and proposes a brief for *this* book: its field, style rules,
-   important terms and names to keep. You read it, change it if needed, and approve it (`tab analyze`).
-3. **Translate.** The book is cut into small pieces (never inside a paragraph) and each one goes to the AI tool
-   you chose, with the book brief.
-4. **Check.** Every piece is checked by fixed rules (same numbers and units, no lost "do not", "at least", links)
-   **and** by one or two AI checkers, ideally from another company. If they disagree, a judge AI decides.
-5. **Repair and learn.** Only the wrong parts are sent back to be fixed, then checked again. A corrected term is
-   remembered for the rest of the book (and, once you confirm it, for later books). If a problem is still there
-   after two repairs, TAB stops that piece and asks **you**, instead of guessing.
-6. **Export and audit.** The verified book is written in the formats you want. Layout tidying must preserve every
-   word. `tab audit-book` checks the saved notes, crops, and source inventory. `tab coverage` compares the original
-   with extraction and verified translation and reports gaps.
-
-For scans, enable local OCR in [the installation guide](docs/INSTALL.md). Use `tab upgrade` when extraction improves,
-`tab polish` for optional language editing, and `tab corpus-run` to translate, audit, and optionally merge a folder
-of books.
-
-Everything is saved as it happens: you can stop at any moment and continue later with `tab resume`.
-The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/architecture](docs/architecture/END_TO_END_FLOWCHART.md).
+The translator writes the new text and the reviewer checks it against the original. OCR reads text from
+pictures of pages. Set it up before starting a scanned PDF. If you want the AI to propose a glossary or
+writing style first, use the optional book brief. [Illustrated guide](docs/GETTING_STARTED.md)
 
 ## Why TAB
 
@@ -119,21 +78,21 @@ The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/ar
 
 ## Quick start
 
-1. **Install an AI tool** and sign in once, for example Codex (ChatGPT Plus) or Claude Code (Claude Pro):
-   [AI_TOOLS.md](docs/AI_TOOLS.md).
-2. **Install TAB:** download this repository (**Code → Download ZIP**), unpack it and double-click
-   **`install.bat`** (🍎🐧 `sh install.sh`). Details: [INSTALL.md](docs/INSTALL.md).
-3. **Open the TAB window** (double-click **`Open-TAB.cmd`**; 🍎🐧 use `./tab`) and type:
+1. Install an AI tool and sign in, or set up Ollama for local processing. [AI tool guide](docs/AI_TOOLS.md)
+2. Download **Source code (zip)** from the [latest release](https://github.com/Halo1211/Translate-Any-Book/releases/latest)
+   and unzip it. On Windows, double-click `install.bat`, then `Open-TAB.cmd`. On macOS or Linux, open a terminal
+   in the folder and run `sh install.sh`. [Installation guide](docs/INSTALL.md)
+3. Put a copy of your book in the `books` folder. On Windows, type these commands in the TAB window. On macOS
+   or Linux, put `./` before each `tab`.
 
+```text
+tab setup
+tab auto "My Book.pdf"
+tab open
 ```
-tab setup                          # choose your AI and the language
-tab plan "My Book.pdf"             # free estimate, no AI used (put the book in the books folder)
-tab analyze "My Book.pdf"          # the lead AI studies the book; read it, then: --approve
-tab start "My Book.pdf" --limit 3  # small real test
-tab start "My Book.pdf"            # the whole book (stop and continue any time with: tab resume)
-tab export --format docx,pdf       # write the result
-tab open                           # open the folder with your translated book
-```
+
+Replace `My Book.pdf` with your file name. Run the last command after TAB reports that the checks passed.
+For image-only PDFs, install and enable local OCR before the second command. [Scanned PDF setup](docs/INSTALL.md#optional-local-ocr-and-layout-tools)
 
 New to all of this? Follow the **[illustrated guide](docs/GETTING_STARTED.md)**: it explains every step from
 installing an AI tool to opening your translated book, with real pictures.
@@ -177,8 +136,7 @@ decides disagreements. See [MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 
 ## Status
 
-The first stable release is **0.1.0**. Its local smoke test covers three OCR engines, GPU layout detection, and
-Indonesian translation of the synthetic example through export and coverage. Review important translations with
+Version **0.1.1** adds the single-command workflow and setup options for scanned books and picture crops. Review important translations with
 the appropriate subject expert.
 
 ## License

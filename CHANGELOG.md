@@ -2,6 +2,12 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.1]
+
+- Run `tab auto` to plan, translate, export, and check a book in one command. The existing confirmation and review gates still apply.
+- Set an OCR engine and enable DocLayout-YOLO during setup. Use separate, explicit model names for translation, review, picture crops, and note layout.
+- Follow beginner guides in English and Indonesian, with a complete OpenCode example, updated screenshots, and workflow diagrams.
+
 ## [0.1.0]
 
 - Read scanned pages locally with MinerU, DeepSeek-OCR-2 through Ollama, or RapidOCR. Fallback recovers unread pages and reports each engine used.

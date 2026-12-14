@@ -491,6 +491,9 @@ def test_setup_ocr_offer_shows_mineru_install_models_and_telemetry_commands(caps
     assert "pip install mineru" in setup
     assert "mineru-models-download" in setup and "--tier standard" in setup
     assert "mineru telemetry disable" in setup
+    assert "rapidocr==3.7.0" in setup and "English model and dictionary" in setup
+    assert "OLLAMA_NO_CLOUD=1" in setup
+    assert "DocLayout-YOLO" in setup and "docs/INSTALL.md#" in setup
 
 
 def test_export_job_adds_text_in_picture_from_local_vision(tmp_path, monkeypatch):

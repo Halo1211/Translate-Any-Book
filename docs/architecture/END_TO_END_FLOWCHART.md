@@ -9,20 +9,26 @@ Simple overview: [README](../../README.md#how-it-works). Other diagrams:
 
 ```mermaid
 flowchart TD
-    S1["⚙️ <b>tab setup</b><br/>language · AI tools · roles · privacy"]:::local
+    S1["⚙️ <b>tab setup</b><br/>language · AI roles · privacy · optional OCR and crop detection"]:::local
     S2{"🔒 Settings valid?<br/>online AI allowed<br/>for every role and fallback?"}:::check
     S3["Fix settings<br/>tab doctor · tab config explain"]:::human
-    P1["📖 <b>tab plan</b> book<br/>looked up in the books folder"]:::io
+    P1["📖 <b>tab auto</b> or <b>tab plan</b><br/>find the book"]:::io
     P2["🧹 Extract and tidy<br/>columns · boxes · joined tables<br/>pictures · page stamps"]:::local
     P3["✂️ Split into pieces<br/>never inside a paragraph<br/>estimate AI requests"]:::local
     P4["📋 Plan shown<br/>nothing sent anywhere"]:::ok
     A1["🧭 <b>tab analyze</b><br/>lead AI reads a sample:<br/>field · style · terms · names"]:::ai
     A2{"🙋 You read and edit<br/>profile.yaml"}:::human
     A3["✅ <b>--approve</b><br/>brief used for this book"]:::ok
+    S4{"Confirm translation run?"}:::human
+    S5["Read scanned pages locally when OCR is configured"]:::local
 
     S1 --> S2
     S2 -- "no" --> S3 --> S1
-    S2 -- "yes" --> P1 --> P2 --> P3 --> P4 --> A1 --> A2 --> A3
+    S2 -- "yes" --> P1 --> P2 --> P3 --> P4
+    P4 -- "optional brief" --> A1 --> A2 --> A3 --> S4
+    P4 -- "automatic workflow or manual start" --> S4
+    S4 -- "approved" --> S5
+    S4 -- "declined" --> P4
 
     classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
     classDef local fill:#6e7781,stroke:#424a53,color:#fff
@@ -39,7 +45,7 @@ translation chunks. `tab upgrade` re-extracts a saved job and carries matching v
 
 ```mermaid
 flowchart TD
-    T0["▶️ <b>tab start</b> / <b>tab resume</b><br/>takes the job lock, so only one window works on it"]:::local
+    T0["▶️ <b>tab auto</b> / <b>tab start</b> / <b>tab resume</b><br/>locks the job while it runs"]:::local
     T1["🤖 <b>Translator</b> AI<br/>with the book brief<br/>and learned terms"]:::ai
     LS["🧠 <b>Lesson saved</b><br/>corrected term used for<br/>the next pieces"]:::ok
     C1["📏 <b>Rule checks</b><br/>numbers · units · doses<br/>negations · at least / at most<br/>links · tables · glossary"]:::check
@@ -47,7 +53,7 @@ flowchart TD
     C3["🧐 <b>Checker 2</b> AI<br/>optional, other company"]:::ai
     Q{"Any problem?"}:::check
     J["⚖️ <b>Judge</b> AI<br/>repair · dismiss · ask human"]:::ai
-    R{"Repairs used<br/>&lt; 2 ?"}:::check
+    R{"Repair attempts left?"}:::check
     F["🛠️ <b>Repair</b><br/>only the affected sentences"]:::ai
     OK["✅ <b>Verified</b>"]:::ok
     B["⛔ <b>Blocked</b><br/>waits for you"]:::human
@@ -55,7 +61,8 @@ flowchart TD
 
     T0 --> T1 --> C1 & C2 & C3 --> Q
     Q -- "no" --> OK
-    Q -- "yes" --> J
+    Q -- "yes, judge configured" --> J
+    Q -- "actionable finding, no judge" --> R
     J -- "dismiss" --> OK
     J -- "repair" --> R
     J -- "ask human" --> B
@@ -88,9 +95,9 @@ flowchart TD
     X["💥 Crash or power cut"]:::human
     D{"All pieces verified<br/>or approved?"}:::check
     N["🙋 <b>needs_human</b><br/>tab review"]:::human
-    E["📦 <b>tab export</b><br/>written to a staging folder,<br/>text check: no word may be lost,<br/>then swapped in at once"]:::io
+    E["📦 Export<br/>optional image crop and layout checks<br/>write and audit the finished files"]:::io
     O["📁 <b>workspace/output/&lt;title&gt;</b><br/>formats/ Word · PDF · EPUB · HTML<br/>Obsidian notes · pictures"]:::io
-    V["📊 <b>tab coverage</b><br/>extraction % · translation %"]:::ok
+    V["📊 Check coverage<br/>automatic after export in tab auto"]:::ok
     G["Draft export, clearly marked<br/>tab export --allow-unverified"]:::human
 
     W -- "stop" --> P -- "tab resume" --> W
