@@ -28,6 +28,68 @@ from .safeio import atomic_write_json, atomic_write_text, contained, safe_slug, 
 SEVERE = ("critical", "high")
 
 
+# ------------------------------------------------------------------------------------ response schemas
+# Validated inside Engine.call(), i.e. inside the bad-output retry/fallback boundary, so a malformed answer is
+# retried instead of crashing the scheduler or being trusted as a completed task.
+
+def _need_list(obj, key: str, where: str) -> list:
+    if not isinstance(obj, dict):
+        raise ProviderError("bad_output", f"{where}: expected one JSON object, got {type(obj).__name__}")
+    value = obj.get(key)
+    if not isinstance(value, list):
+        raise ProviderError("bad_output", f"{where}: '{key}' must be a list, got {type(value).__name__}")
+    return value
+
+
+def validate_translations(obj):
+    """`{"translations": null}` (or a wrong item shape) used to raise TypeError outside retry handling."""
+    for it in _need_list(obj, "translations", "translator answer"):
+        if not isinstance(it, dict) or it.get("id") in (None, "") or not isinstance(it.get("text"), str):
+            raise ProviderError("bad_output", "translator answer: every item needs an 'id' and a text string")
+    return obj
+
+
+def review_covers(obj, ids) -> bool:
+    """True when a (fresh or cached) review proves it looked at every selected item."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("reviewed_ids"), list):
+        return False
+    return {str(x) for x in obj["reviewed_ids"]} == {str(i) for i in ids}
+
+
+def validate_review(ids):
+    ids = [str(i) for i in ids]
+
+    def check(obj):
+        for it in _need_list(obj, "issues", "reviewer answer"):
+            if not isinstance(it, dict):
+                raise ProviderError("bad_output", "reviewer answer: every issue must be an object")
+        if not review_covers(obj, ids):
+            reviewed = obj.get("reviewed_ids")
+            if not isinstance(reviewed, list):
+                raise ProviderError("bad_output", "reviewer answer: 'reviewed_ids' is missing")
+            missing = sorted(set(ids) - {str(x) for x in reviewed})[:5]
+            extra = sorted({str(x) for x in reviewed} - set(ids))[:5]
+            raise ProviderError("bad_output", f"reviewer answer did not cover every item "
+                                              f"(missing {missing}, unexpected {extra})")
+        return obj
+
+    return check
+
+
+def validate_decisions(obj):
+    for it in _need_list(obj, "decisions", "judge answer"):
+        if not isinstance(it, dict):
+            raise ProviderError("bad_output", "judge answer: every decision must be an object")
+    return obj
+
+
+def validate_issues(obj):
+    for it in _need_list(obj, "issues", "review answer"):
+        if not isinstance(it, dict):
+            raise ProviderError("bad_output", "review answer: every issue must be an object")
+    return obj
+
+
 class JobBusy(RuntimeError):
     """Another live TAB process holds this job's lease."""
 
@@ -111,7 +173,7 @@ class Engine:
         return self._providers[pid]
 
     # ----------------------------------------------------------------- AI call with retry + fallback
-    def call(self, job_id, chunk_id, role, prompt, revision) -> dict:
+    def call(self, job_id, chunk_id, role, prompt, revision, validate=None) -> dict:
         routes = [self.cfg["roles"][role]["route"]] + list(self.cfg["roles"][role].get("fallbacks") or [])
         routes = [r for r in routes if r]
         retry_limit = int(self.cfg["orchestration"]["retry_limit"])
@@ -133,6 +195,8 @@ class Engine:
                 try:
                     res = self.provider(pid).run(model, prompt, timeout)
                     obj = parse_json(res.text)
+                    if validate is not None:
+                        validate(obj)      # role-specific schema: a retryable ProviderError("bad_output")
                     self.db.finish_task(job_id, tid, "completed", res.usage)
                     return obj
                 except BaseException as e:
@@ -184,7 +248,7 @@ class Engine:
         t = self.cfg["translation"]
         p = prompts.translate(self._items(chunk), t["target_language"], t["mode"],
                               t.get("keep_terms_in_source_language"), self.glossary, t.get("source_language", "auto"))
-        obj = self.call(job_id, chunk["id"], "translator", p, chunk["revision"])
+        obj = self.call(job_id, chunk["id"], "translator", p, chunk["revision"], validate_translations)
         return {str(x.get("id")): str(x.get("text", "")) for x in obj.get("translations", []) if isinstance(x, dict)}
 
     def process_chunk(self, job_id: str, chunk: dict):
@@ -197,6 +261,7 @@ class Engine:
         rev = chunk["revision"]
         repairs = chunk["repairs"]
         medical = t["profile"] == "medical"
+        human_waiting = 0            # findings this run already decided as "needs a human": never pass over them
         while True:
             # 1. deterministic gate
             src_lang = self.src_lang_cfg or checks.detect_language([b["text"] for b in chunk["blocks"]])
@@ -226,6 +291,7 @@ class Engine:
                     reason = "no deterministic findings" if mode == "flagged" else "low risk and no deterministic findings"
                     self.db.event(job_id, "review_skipped", chunk=chunk["id"], block=b["id"], reason=reason)
             items = self._items({**chunk, "blocks": selected}, translation)
+            item_ids = [it["id"] for it in items]
             n_rev = self.prof["reviewers"]
             rev_roles = [r for r in ("reviewer_1", "reviewer_2")[:n_rev] if self.cfg["roles"][r].get("route")]
             per_reviewer = {}
@@ -238,13 +304,20 @@ class Engine:
                     cache_key = hashlib.sha256("\0".join((prompts.PROMPT_VERSION, route, t["target_language"],
                                                               keydata, str(rev), f"medical={bool(medical)}")
                                                              ).encode("utf-8")).hexdigest()
-                    cached = self.db.get_review_cache(cache_key) if items else {"issues": []}
+                    cached = self.db.get_review_cache(cache_key) if items else \
+                        {"issues": [], "reviewed_ids": []}
+                    if cached is not None and items and not review_covers(cached, item_ids):
+                        # a truncated or old-format review may not approve (or be reused for) a chunk
+                        self.db.event(job_id, "review_cache_incomplete", chunk=chunk["id"], reviewer=r,
+                                      key=cache_key)
+                        cached = None
                     if cached is not None:
                         per_reviewer[r] = cached
                         self.db.event(job_id, "review_cache_hit", chunk=chunk["id"], reviewer=r, key=cache_key)
                     else:
                         futs[ex.submit(self.call, job_id, chunk["id"], r,
-                                       prompts.review(items, t["target_language"], medical), rev)] = (r, cache_key)
+                                       prompts.review(items, t["target_language"], medical), rev,
+                                       validate_review(item_ids))] = (r, cache_key)
                 for f in as_completed(futs):
                     r, cache_key = futs[f]
                     per_reviewer[r] = f.result()
@@ -261,6 +334,13 @@ class Engine:
                     open_issues.append({"fid": fid, "block_id": str(iss["id"]), "severity": sev,
                                         "problem": iss.get("problem", ""), "fix": iss.get("fix", ""), "reviewer": r})
             if not open_issues:
+                if human_waiting:
+                    # another finding in this chunk already waits for a human: a clean re-review of the repaired
+                    # block does not resolve it, so the chunk stays blocked (finding 1).
+                    note = f"{human_waiting} finding(s) need a human decision"
+                    self.db.update_chunk(job_id, chunk["id"], state="blocked", revision=rev, repairs=repairs,
+                                         note=note)
+                    return "blocked"
                 self.db.update_chunk(job_id, chunk["id"], state="passed", revision=rev, repairs=repairs)
                 self.db.save_translation_memory(hashlib.sha256(self._chunk_source(chunk).encode()).hexdigest(),
                                                 t["target_language"], translation)
@@ -274,7 +354,8 @@ class Engine:
                     payload.append({"id": str(i["fid"]), "block": i["block_id"], "source": b["text"],
                                     "draft": translation.get(b["id"], ""), "reviewer": i["reviewer"],
                                     "severity": i["severity"], "problem": i["problem"], "fix": i["fix"]})
-                obj = self.call(job_id, chunk["id"], "judge", prompts.judge(payload, t["target_language"]), rev)
+                obj = self.call(job_id, chunk["id"], "judge", prompts.judge(payload, t["target_language"]), rev,
+                                validate_decisions)
                 verdicts = {str(d.get("id")): d for d in obj.get("decisions") or [] if isinstance(d, dict)}
                 for i in open_issues:
                     d = verdicts.get(str(i["fid"]), {"verdict": "repair" if i["reviewer"] == "checks" else "human",
@@ -284,7 +365,11 @@ class Engine:
                         v = "human"        # an AI may not silently overrule a hard deterministic gate
                     self.db.decide_finding(job_id, i["fid"], {"repair": "accepted", "dismiss": "dismissed"}
                                            .get(v, "human"), "judge", str(d.get("rationale", ""))[:1000])
-                    (to_repair if v == "repair" else to_human if v not in ("dismiss",) else []).append(i)
+                    if v == "repair":
+                        to_repair.append(i)
+                    elif v != "dismiss":
+                        to_human.append(i)
+                human_waiting += len(to_human)
             else:
                 for i in open_issues:
                     if i["severity"] in ("low",):
@@ -293,6 +378,11 @@ class Engine:
                         self.db.decide_finding(job_id, i["fid"], "accepted", "policy", "no judge configured")
                         to_repair.append(i)
             if not to_repair and not to_human:
+                if human_waiting:
+                    note = f"{human_waiting} finding(s) need a human decision"
+                    self.db.update_chunk(job_id, chunk["id"], state="blocked", revision=rev, repairs=repairs,
+                                         note=note)
+                    return "blocked"
                 self.db.update_chunk(job_id, chunk["id"], state="passed", revision=rev, repairs=repairs)
                 self.db.save_translation_memory(hashlib.sha256(self._chunk_source(chunk).encode()).hexdigest(),
                                                 t["target_language"], translation)
@@ -309,7 +399,7 @@ class Engine:
             ids = {i["block_id"] for i in to_repair}
             p = prompts.repair(self._items(chunk, translation, ids), t["target_language"], t["mode"], to_repair,
                                t.get("keep_terms_in_source_language"), self.glossary)
-            obj = self.call(job_id, chunk["id"], "translator", p, rev + 1)
+            obj = self.call(job_id, chunk["id"], "translator", p, rev + 1, validate_translations)
             for x in obj.get("translations") or []:
                 if isinstance(x, dict) and str(x.get("id")) in ids:
                     translation[str(x["id"])] = str(x.get("text", ""))
@@ -395,7 +485,8 @@ class Engine:
         if not selected:
             return {"sampled": 0, "findings": []}
         obj = self.call(job_id, "language-audit", "reviewer_1",
-                        prompts.language_audit(selected, self.cfg["translation"]["target_language"]), 0)
+                        prompts.language_audit(selected, self.cfg["translation"]["target_language"]), 0,
+                        validate_issues)
         findings = []
         for iss in obj.get("issues", []):
             if iss.get("id") not in {x["id"] for x in selected}: continue
@@ -436,13 +527,25 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
     for a in assets or []:
         by_anchor.setdefault(a.get("anchor_block_id") or "", []).append(a)
     placed_captions = {a.get("caption_block_id") for a in assets or [] if a.get("caption_block_id")}
+    # Book-wide maps keyed by block id: a figure anchor and its caption may be in different chunks, so a lookup in
+    # the anchor's own chunk loses the caption (neither the translation nor the original survived).
+    translations: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    for c in chunks:
+        translations.update(c["translation"] or {})
+        for b in c["blocks"]:
+            sources[b["id"]] = b["text"]
+
+    def translated(block_id: str) -> str:
+        source = sources.get(block_id, "")
+        return translations.get(block_id) or (f"[UNTRANSLATED] {source}" if source else "")
+
     chapters: dict[int, dict] = {}
     for c in chunks:
         ch = chapters.setdefault(c["chapter"], {"number": c["chapter"], "title": "", "blocks": []})
-        tr = c["translation"] or {}
         verified = c["state"] in DONE_STATES
         for b in c["blocks"]:
-            text = tr.get(b["id"]) or f"[UNTRANSLATED] {b['text']}"
+            text = translated(b["id"])
             if b["kind"] == "heading" and not ch["title"]:
                 ch["title"] = text
             kind = b["kind"]
@@ -455,18 +558,21 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
                                      "level": b.get("level") or 0, "page": b.get("page"), "verified": verified,
                                      "image_path": None})
             for a in by_anchor.get(b["id"], []):
-                cap, notes = split_caption(tr.get(a.get("caption_block_id") or "", ""))
-                ch["blocks"].append({"id": a["id"], "kind": "image", "text": cap, "source": "", "level": 0,
+                cap_id = a.get("caption_block_id") or ""
+                cap_src = sources.get(cap_id, "")
+                cap, notes = split_caption(translated(cap_id))
+                src_head, src_notes = split_caption(cap_src)
+                ch["blocks"].append({"id": a["id"], "kind": "image", "text": cap, "source": src_head, "level": 0,
                                      "page": a.get("page"), "verified": verified,
                                      "image_path": str((asset_dir or Path(".")) / a["file"])})
                 if cap:
-                    ch["blocks"].append({"id": f"{a['id']}-cap", "kind": "caption", "text": cap, "source": "",
-                                         "level": 0, "page": a.get("page"), "verified": verified,
-                                         "image_path": None})
+                    ch["blocks"].append({"id": f"{a['id']}-cap", "kind": "caption", "text": cap,
+                                         "source": src_head, "level": 0, "page": a.get("page"),
+                                         "verified": verified, "image_path": None})
                 for i, note in enumerate(notes, 1):
-                    ch["blocks"].append({"id": f"{a['id']}-n{i}", "kind": "list_item", "text": note, "source": "",
-                                         "level": 1, "page": a.get("page"), "verified": verified,
-                                         "image_path": None})
+                    ch["blocks"].append({"id": f"{a['id']}-n{i}", "kind": "list_item", "text": note,
+                                         "source": src_notes[i - 1] if i <= len(src_notes) else "", "level": 1,
+                                         "page": a.get("page"), "verified": verified, "image_path": None})
     if drop_title_heading:
         drop_duplicate_title_headings(chapters.values())
     t = json.loads(job["settings_json"] or "{}").get("translation", {})
@@ -533,57 +639,82 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         anchors.setdefault(a.get("anchor_block_id") or "", []).append(a)
     # A caption that belongs to a placed figure is written under that figure, not a second time on its own.
     placed_captions = {a.get("caption_block_id") for a in assets if a.get("caption_block_id")}
+    # Book-wide maps keyed by block id: figure anchors and their captions may live in different chunks.
+    book_tr: dict[str, str] = {}
+    book_src: dict[str, str] = {}
+    for c in chunks:
+        book_tr.update(c["translation"] or {})
+        for b in c["blocks"]:
+            book_src[b["id"]] = b["text"]
+
+    def translated(block_id: str) -> str:
+        source = book_src.get(block_id, "")
+        return book_tr.get(block_id) or (f"[UNTRANSLATED] {source}" if source else "")
+
+    def source_quote(text: str) -> str:
+        return "\n".join(f"> *{line}*" for line in (text or "").split("\n") if line.strip())
+
     chapters: dict[int, list[str]] = {}
     for c in chunks:
         lines = chapters.setdefault(c["chapter"], [])
-        tr = c["translation"] or {}
         if c["state"] not in DONE_STATES:
             lines.append(f"> [!warning] Not verified ({c['state']}): chunk {c['id']}. Compare with the source.\n")
         for b in c["blocks"]:
-            text = tr.get(b["id"]) or f"[UNTRANSLATED] {b['text']}"
-            if b["kind"] == "heading":
-                lines.append("#" * max(1, min(6, b.get("level") or 1)) + " " + text.replace("\n", " "))
-            elif b["kind"] == "box":
-                if (b.get("level") or 0) == 0:
-                    lines.append("> [!note] " + text.replace("\n", " "))
+            text = translated(b["id"])
+            placed_here = b["kind"] == "caption" and b["id"] in placed_captions
+            if not placed_here:                 # a placed caption is written under its figure below
+                if b["kind"] == "heading":
+                    lines.append("#" * max(1, min(6, b.get("level") or 1)) + " " + text.replace("\n", " "))
+                elif b["kind"] == "box":
+                    if (b.get("level") or 0) == 0:
+                        lines.append("> [!note] " + text.replace("\n", " "))
+                    else:
+                        lines.append("> " + text.replace("\n", "\n> "))
+                elif b["kind"] == "list_item":
+                    indent = "  " * max(0, (b.get("level") or 1) - 1)
+                    lines.append(indent + (text if _ORDERED.match(text) else "- " + text))
+                elif b["kind"] == "code":
+                    lines.append("```\n" + text + "\n```")
+                elif b["kind"] == "table":
+                    rows = [[c.strip() for c in r.split(" | ")] for r in text.splitlines()]
+                    for a in anchors.get(b["id"], []):
+                        if a.get("cell"):
+                            r, col = a["cell"]
+                            if r < len(rows):
+                                while len(rows[r]) <= col:
+                                    rows[r].append("")
+                                # "\|" keeps the Obsidian size separator from ending the table cell
+                                rows[r][col] = (rows[r][col] + " ![[assets/" + a["file"] + "\\|220]]").strip()
+                    if rows:
+                        ncol = max(len(r) for r in rows)
+                        rows = [r + [""] * (ncol - len(r)) for r in rows]
+                        md = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * ncol] + \
+                             ["| " + " | ".join(r) + " |" for r in rows[1:]]
+                        lines.append("\n".join(md))
+                elif b["kind"] == "caption":
+                    head, notes = split_caption(text)
+                    lines.append(f"*{head}*" + "".join(f"\n- {n}" for n in notes))
                 else:
-                    lines.append("> " + text.replace("\n", "\n> "))
-            elif b["kind"] == "list_item":
-                indent = "  " * max(0, (b.get("level") or 1) - 1)
-                lines.append(indent + (text if _ORDERED.match(text) else "- " + text))
-            elif b["kind"] == "code":
-                lines.append("```\n" + b["text"] + "\n```")
-            elif b["kind"] == "table":
-                rows = [[c.strip() for c in r.split(" | ")] for r in text.splitlines()]
-                for a in anchors.get(b["id"], []):
-                    if a.get("cell"):
-                        r, col = a["cell"]
-                        if r < len(rows):
-                            while len(rows[r]) <= col:
-                                rows[r].append("")
-                            # "\|" keeps the Obsidian size separator from ending the table cell
-                            rows[r][col] = (rows[r][col] + " ![[assets/" + a["file"] + "\\|220]]").strip()
-                if rows:
-                    ncol = max(len(r) for r in rows)
-                    rows = [r + [""] * (ncol - len(r)) for r in rows]
-                    md = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * ncol] + \
-                         ["| " + " | ".join(r) + " |" for r in rows[1:]]
-                    lines.append("\n".join(md))
-            elif b["kind"] == "caption":
-                head, notes = split_caption(text)
-                lines.append(f"*{head}*" + "".join(f"\n- {n}" for n in notes))
-            else:
-                lines.append(text)
-            if b["id"] in placed_captions and b["kind"] == "caption":
-                lines.pop()
+                    lines.append(text)
+                if bilingual and b["kind"] != "heading" and (b["text"] or "").strip():
+                    lines.append(source_quote(b["text"]))
             lines.append(f"<!-- src:{b['id']}" + (f" p{b['page']}" if b.get("page") else "") + " -->")
+            if placed_here:
+                continue
             for a in anchors.get(b["id"], []):
                 if a.get("cell") and b["kind"] == "table":
                     continue                                   # already rendered inside its cell
-                cap = tr.get(a.get("caption_block_id") or "", "")
+                cap_id = a.get("caption_block_id") or ""
+                cap = translated(cap_id)
                 head, notes = split_caption(cap)
                 lines.append(f"![[assets/{a['file']}]]" + (f"\n*{head}*" if head else "")
                              + "".join(f"\n- {n}" for n in notes))
+                if bilingual:
+                    src_head, src_notes = split_caption(book_src.get(cap_id, ""))
+                    if src_head.strip():
+                        lines.append(source_quote(src_head))
+                    if src_notes:
+                        lines.append("\n".join(f"> *{n}*" for n in src_notes))
     index = [f"# {job['title']}", "", f"- Source SHA-256: `{job['source_sha256']}`",
              f"- Target language: `{job['target_language']}`", f"- Status: **{status}**",
              "- Translated with Translate Any Book. Machine translation: compare important passages with the source.",
@@ -631,10 +762,22 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - an optional check must never lose the export
             ledger.event(job_id, "visual_check_failed", error=str(e)[:300])
+    backup = None
     if final.exists():   # only now, when the new export is complete: keep exactly one previous version
         for old_backup in out_root.glob(f".previous-{glob_escape(slug)}-*"):
             shutil.rmtree(old_backup, ignore_errors=True)
-        os.replace(final, contained(out_root, f".previous-{slug}-{int(time.time())}"))
-    os.replace(staging, final)
+        backup = contained(out_root, f".previous-{slug}-{int(time.time())}")
+        os.replace(final, backup)
+    try:
+        os.replace(staging, final)
+    except BaseException:
+        # installing the new export failed (folder locked, antivirus, permissions): never leave the user without
+        # the export they already had - put the previous version back instead of a hidden .previous-* folder.
+        if backup is not None and not final.exists():
+            try:
+                os.replace(backup, final)
+            except OSError as e:
+                ledger.event(job_id, "export_restore_failed", error=str(e)[:300], backup=str(backup))
+        raise
     ledger.event(job_id, "exported", path=str(final), status=status)
     return {"path": str(final), "status": status, "manifest": manifest}

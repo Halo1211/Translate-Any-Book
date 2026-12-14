@@ -325,8 +325,11 @@ class CliProvider:
             events_text = stdout
             if os.path.exists(out):
                 stdout = Path(out).read_text(encoding="utf-8", errors="replace")
-            if proc.returncode != 0 and not stdout.strip():
-                raise classify_error(f"{self.profile.label} exit {proc.returncode}: {stderr[-800:]}")
+            if proc.returncode != 0:
+                # A failed process is never a success, whatever it printed or left in its output file (a failed
+                # reviewer that prints {"issues": []} must not approve a chunk).
+                detail = stderr[-800:].strip() or stdout[-800:].strip()
+                raise classify_error(f"{self.profile.label} exit {proc.returncode}: {detail}")
             usage, text = {}, stdout
             if self.cfg["kind"] == "claude_code":
                 try:
