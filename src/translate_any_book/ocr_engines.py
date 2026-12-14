@@ -591,6 +591,17 @@ def quality_check(pdf_path, pages: list[int], results: dict[int, dict], primary_
                 result["junk"] = bool(junk)
                 try:
                     page_png = _render_page(pdf, page_no, int(cfg.get("dpi", 200)), root)
+                    if junk and second:
+                        # Lesson: a vision model can loop or chatter. Read the page again with the
+                        # independent engine before giving up on it.
+                        retry = str(second(page_png) or "")
+                        if retry.strip() and not checks.ocr_junk(retry):
+                            text = retry
+                            result["text"] = retry
+                            junk = False
+                            result["junk"] = False
+                            result["warning"] = (f"the {primary_engine} OCR output was junk (repeated or invented text); "
+                                                 f"the page was read again with the second OCR engine")
                     cross = ocr_quality.cross_check(page_png, text, second) if second else {
                         "checked": False, "reason": "no independent second OCR engine"}
                     numeric_report = {"applied": [], "review": [], "changed": False}

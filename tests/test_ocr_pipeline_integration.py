@@ -405,3 +405,26 @@ def test_doctor_reports_ocr_engine_recommendation_via_cli_main(tmp_path, capsys,
     human_report = capsys.readouterr().out
     assert "mineru telemetry disable" in human_report
     assert "MinerU 4 local setup" in human_report
+
+
+def test_deepseek_ocr_models_get_their_short_prompt():
+    from translate_any_book.ocr import PROMPT, prompt_for
+    assert prompt_for("hf.co/sabafallah/DeepSeek-OCR-2-GGUF:Q4_K_M") == "Free OCR."
+    assert prompt_for("deepseek_ocr:latest") == "Free OCR."
+    assert prompt_for("qwen2.5vl:7b") == PROMPT
+
+
+def test_junk_page_is_read_again_with_the_second_engine(tmp_path, monkeypatch):
+    pdf = tmp_path / "scan.pdf"
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(pdf)
+    doc.close()
+    looping = "Do not store boiled water in open containers.\n" * 80
+    from translate_any_book import ocr_quality
+    monkeypatch.setattr(ocr_quality, "rapidocr_engine", lambda: (lambda png: "Boil water for 1 minute."))
+    results = {1: {"text": looping, "error": None, "junk": False, "confidence": None}}
+    out = ocr_engines.quality_check(pdf, [1], results, "ollama", {"dpi": 72})
+    assert out[1]["text"] == "Boil water for 1 minute."
+    assert out[1]["junk"] is False
+    assert "read again" in out[1]["warning"]
