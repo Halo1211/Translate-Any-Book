@@ -493,3 +493,153 @@ def test_build_book_does_not_repeat_the_chapter_title(tmp_path):
     ch = build_book(db, job)["chapters"][0]
     assert ch["title"] == "T Chapter 1. Water"
     assert [b["text"] for b in ch["blocks"]] == ["T Boil water.", "T Storage"]   # sub-headings stay
+
+
+def test_prepare_entrypoint_joins_then_repairs_pdf_table_words(tmp_path, monkeypatch):
+    import pymupdf as fitz
+    from translate_any_book import prepare, tables
+    from translate_any_book.extraction import Block, Document
+
+    pdf_path = tmp_path / "table.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page(width=600, height=300)
+    for y, x, text in ((100, 70, "Name"), (100, 300, "Value"),
+                       (130, 70, "alpha"), (130, 300, "12")):
+        page.insert_text((x, y), text, fontsize=10)
+    pdf.save(pdf_path)
+    pdf.close()
+
+    table_block = Block("table-1", 1, "table", "Name | Value\nalpha 12", 1,
+                        bbox=(50, 70, 500, 160))
+    document = Document("Table", str(pdf_path), "a" * 64, "pdf", [table_block], [], ["Table"])
+    monkeypatch.setattr(prepare, "extract", lambda _path: document)
+    original_join = tables.join_page_break_tables
+    original_repair = tables.repair_tables
+    order = []
+
+    def joined(doc):
+        order.append("join")
+        return original_join(doc)
+
+    def repaired(doc, path):
+        order.append("repair")
+        return original_repair(doc, path)
+
+    monkeypatch.setattr(tables, "join_page_break_tables", joined)
+    monkeypatch.setattr(tables, "repair_tables", repaired)
+    prepared = prepare.prepare_document(
+        pdf_path, {"strip_watermarks": False, "repair_text": False,
+                   "repair_pdf_reading_order": False, "repair_tables": True}, ocr=False,
+    )
+
+    assert order == ["join", "repair"]
+    assert prepared.blocks[0].text == "Name | Value\nalpha | 12"
+    assert prepared.table_repairs["table-1"] == [["Name", "Value"], ["alpha", "12"]]
+
+
+def test_export_job_uses_cached_number_safe_vision_table_review(tmp_path, db):
+    import pymupdf as fitz
+    from translate_any_book.extraction import Block, Document
+
+    pdf_path = tmp_path / "book.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page(width=300, height=240)
+    page.insert_text((60, 80), "Measure", fontsize=10)
+    page.insert_text((180, 80), "Value", fontsize=10)
+    page.insert_text((60, 110), "Pulse", fontsize=10)
+    page.insert_text((180, 110), "12", fontsize=10)
+    pdf.save(pdf_path)
+    pdf.close()
+
+    settings = make_settings(tmp_path)
+    source = one_block_doc("A short source sentence.")
+    source.source_path = str(pdf_path)
+    job_id, _ = create_job(db, settings, source)
+    Engine(settings, db).run(job_id)
+
+    table_doc = Document(
+        "Table book", str(pdf_path), "b" * 64, "pdf",
+        [Block("suspect-table", 1, "table", "Measure | Value\nPulse | 12", 1,
+               bbox=(45, 50, 260, 145))],
+        [], ["Table"],
+    )
+    table_doc.table_repairs = {"suspect-table": [["Measure", "Value"], ["Pulse", "12"]]}
+    table_doc.table_repair_suspects = ["suspect-table"]
+
+    class Vision:
+        calls = 0
+
+        def run(self, model, prompt, timeout, images=None):
+            self.calls += 1
+            assert images and Path(images[0]).is_file()
+            return Result(json.dumps({"rows": [["Value", "Measure"], ["12", "Pulse"]]}))
+
+    vision = Vision()
+    output = tmp_path / "output"
+    first = export_job(db, job_id, output, document=table_doc, with_figures=False,
+                       layout_fix=False, highlight=False,
+                       table_ai={"provider": vision, "model": "fake-vision", "timeout": 10})
+    manifest = json.loads((Path(first["path"]) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["table_reviews"][0]["rule"] == "vision_table_review"
+    assert manifest["table_reviews"][0]["cache_hit"] is False
+
+    second = export_job(db, job_id, output, document=table_doc, with_figures=False,
+                        layout_fix=False, highlight=False,
+                        table_ai={"provider": vision, "model": "fake-vision", "timeout": 10})
+    manifest = json.loads((Path(second["path"]) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["table_reviews"][0]["cache_hit"] is True
+    assert vision.calls == 1
+
+
+def test_build_book_places_assets_after_anchor_for_format_exporters(tmp_path, db):
+    from translate_any_book.pipeline import build_book
+    from translate_any_book.exporters import export
+
+    settings = make_settings(tmp_path)
+    job_id, _ = create_job(db, settings, one_block_doc("Anchor paragraph."))
+    Engine(settings, db).run(job_id)
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    image_path = asset_dir / "figure.png"
+    import pymupdf as fitz
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 12, 8), False)
+    pix.clear_with(0x336699)
+    image_path.write_bytes(pix.tobytes("png"))
+    manifest = [{"id": "image-1", "chapter": 1, "file": "figure.png", "kind": "image",
+                 "anchor_block_id": "b1", "caption_block_id": None, "caption": ""}]
+
+    book = build_book(db, job_id, manifest, asset_dir)
+    blocks = book["chapters"][0]["blocks"]
+    assert [block["kind"] for block in blocks] == ["paragraph", "image"]
+    assert blocks[1]["id"] == "image-1"
+    written = export(book, tmp_path / "all-formats",
+                     ["obsidian", "markdown", "html", "docx", "pdf", "epub", "txt"])
+    assert len(written) >= 7
+
+
+def test_exporter_entrypoint_renders_colspan_markers_in_formats(tmp_path):
+    import zipfile
+    from translate_any_book.exporters import export
+
+    book = {
+        "title": "Merged cells", "language": "en", "status": "reviewed",
+        "chapters": [{"number": 1, "title": "Table", "blocks": [
+            {"id": "t1", "kind": "table", "text": "Group | ← same\nA | B"},
+        ]}],
+    }
+    out = tmp_path / "colspan"
+    written = export(book, out, ["markdown", "html", "docx", "epub", "txt"])
+    markdown = next(p for p in written if p.suffix == ".md").read_text(encoding="utf-8")
+    html = next(p for p in written if p.suffix == ".html").read_text(encoding="utf-8")
+    text = next(p for p in written if p.suffix == ".txt").read_text(encoding="utf-8")
+    assert "← same" not in markdown and "| Group |  |" in markdown
+    assert "← same" not in html and "<th>Group</th><th></th>" in html
+    assert "← same" not in text and "Group | " in text
+    docx = next(p for p in written if p.suffix == ".docx")
+    with zipfile.ZipFile(docx) as archive:
+        assert "← same" not in archive.read("word/document.xml").decode("utf-8")
+    epub = next(p for p in written if p.suffix == ".epub")
+    with zipfile.ZipFile(epub) as archive:
+        body = "\n".join(archive.read(name).decode("utf-8") for name in archive.namelist()
+                        if name.endswith((".xhtml", ".html")))
+        assert "← same" not in body and "<th>Group</th>" in body and "<th/>" in body

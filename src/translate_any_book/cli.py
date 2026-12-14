@@ -645,13 +645,22 @@ def cmd_start(args):
     if args.export and st == "translated":
         from .pipeline import export_job
         ex = s.data.get("export", {})
-        r = export_job(db, job_id, s.workspace / "output", formats=ex.get("formats"),
-                       split=ex.get("split", "book"), bilingual=ex.get("bilingual", False),
-                       with_figures=ex.get("figures", True), layout_fix=ex.get("layout_fix", True),
-                       highlight=ex.get("highlight", True),
-                       visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
-                       summary=ex.get("summary", False),
-                       summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None)
+        extraction = s.data.get("extraction", {})
+        r = export_job(
+            db, job_id, s.workspace / "output", document=doc,
+            with_figures=ex.get("figures", True),
+            layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
+            crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
+            visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
+            table_ai=_role_ai(s, "vision") if extraction.get("review_tables_with_ai", True) else None,
+            review_tables=extraction.get("review_tables_with_ai", True),
+            render_colspan=ex.get("render_colspan", True),
+            cloud_document_transfer=s.data.get("privacy", {}).get("cloud_document_transfer") is True,
+            formats=ex.get("formats") or ["obsidian"], split=ex.get("split", "book"),
+            bilingual=bool(ex.get("bilingual")),
+            summary=ex.get("summary", False),
+            summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
+        )
         print(f"Exported to {r['path']}")
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
@@ -804,6 +813,11 @@ def cmd_export(args):
                        layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
                        crop_ai=_role_ai(s, "vision"), layout_ai=_role_ai(s, "layout"),
                        visual_ai=_role_ai(s, "vision") if ex.get("visual_check") else None,
+                       table_ai=_role_ai(s, "vision") if s.data.get("extraction", {}).get(
+                           "review_tables_with_ai", True) else None,
+                       review_tables=s.data.get("extraction", {}).get("review_tables_with_ai", True),
+                       render_colspan=ex.get("render_colspan", True),
+                       cloud_document_transfer=s.data.get("privacy", {}).get("cloud_document_transfer") is True,
                        formats=fmts, split=args.split or ex.get("split", "book"),
                        bilingual=args.bilingual or bool(ex.get("bilingual")),
                        with_figures=ex.get("figures", True), summary=ex.get("summary", False),
@@ -893,6 +907,7 @@ def _role_ai(s, role: str) -> dict | None:
               "(privacy.cloud_document_transfer); skipped", file=sys.stderr)
         return None
     return {"provider": make(pid, pcfg), "model": model,
+            "provider_id": pid,
             "timeout": int(s.data.get("orchestration", {}).get("timeout_seconds") or 600)}
 
 

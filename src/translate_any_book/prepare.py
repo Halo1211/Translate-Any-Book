@@ -88,6 +88,29 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
                                 "model (tab config explain extraction.ocr)")
         from .tables import join_page_break_tables
         doc.warnings.extend(join_page_break_tables(doc))
+        if ex.get("repair_tables", True) and any(
+            getattr(block, "kind", None) == "table" for block in doc.blocks
+        ):
+            from .tables import repair_tables, _preserves
+            repaired = repair_tables(doc, str(path))
+            doc.table_repairs = repaired.rows
+            doc.table_repair_reports = repaired.reports
+            doc.table_repair_suspects = sorted(repaired.suspect)
+            for block in doc.blocks:
+                bid = str(getattr(block, "id", ""))
+                rows = repaired.rows.get(bid)
+                if not rows:
+                    continue
+                candidate = "\n".join(" | ".join(cell for cell in row) for row in rows)
+                if candidate != block.text and _preserves(block.text, candidate):
+                    block.text = candidate
+                elif candidate != block.text:
+                    doc.table_repair_reports.append({
+                        "rule": "retain_original_word_guard",
+                        "block_id": bid,
+                        "page": getattr(block, "page", None),
+                        "detail": "Kept the original table text because the proposed grid would lose a word.",
+                    })
     return doc
 
 

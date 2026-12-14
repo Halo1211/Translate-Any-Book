@@ -124,6 +124,11 @@
   id: "Salin gambar dan tabel buku ke hasil terjemahan dan tempatkan masing-masing di bagian yang sesuai, beserta keterangannya."
   example: "false"
   default: "true"
+"export.render_colspan":
+  en: "Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text."
+  id: "Tampilkan penanda tabel '← same' sebagai kelanjutan sel gabungan pada hasil ekspor, bukan sebagai teks sel."
+  example: "false"
+  default: "true"
 "export.layout_fix":
   en: "After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'."
   id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar terputus, judul kosong atau dobel, gambar dobel, blok kode tak sengaja) dan memperbaiki yang aman. Tidak ada kata yang diubah; aslinya disimpan di .layout-backup. Sisa masalah dicatat di '00 - Layout report.md'."
@@ -148,6 +153,16 @@
 "extraction.repair_text":
   en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
   id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, font simbol yang terbaca sebagai huruf, kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
+  example: "false"
+  default: "true"
+"extraction.repair_tables":
+  en: "Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported."
+  id: "Susun ulang kolom tabel PDF yang mencurigakan dari kata dan posisinya di halaman. Susunan baru hanya dipakai jika semua kata asli tetap ada; perbaikan yang ditolak akan dilaporkan."
+  example: "false"
+  default: "true"
+"extraction.review_tables_with_ai":
+  en: "Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export."
+  id: "Izinkan peran vision opsional memeriksa tabel PDF yang masih mencurigakan setelah perbaikan lokal. Hanya berjalan jika rute vision yang diizinkan tersedia; hasil yang diterima disimpan dalam cache dan dilaporkan saat ekspor."
   example: "false"
   default: "true"
 

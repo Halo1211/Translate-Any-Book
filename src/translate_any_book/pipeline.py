@@ -571,6 +571,20 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
     by_anchor: dict[str, list[dict]] = {}
     for a in assets or []:
         by_anchor.setdefault(a.get("anchor_block_id") or "", []).append(a)
+    if assets:
+        # Use the shared placement helper to establish deterministic per-anchor image order.
+        from .assets import place_assets
+        placed_order: dict[str, int] = {}
+        for chapter_no in sorted({int(a.get("chapter", 0) or 0) for a in assets}):
+            entries = [a for a in assets if int(a.get("chapter", 0) or 0) == chapter_no]
+            anchors = list(dict.fromkeys(str(a.get("anchor_block_id") or "") for a in entries))
+            placed = place_assets([f"<!-- block:{anchor} -->" for anchor in anchors], entries, chapter_no)
+            for position, line in enumerate(placed):
+                match = re.search(r"!\[\[assets/([^\]]+)\]\]", line)
+                if match:
+                    placed_order[match.group(1)] = position
+        for entries in by_anchor.values():
+            entries.sort(key=lambda a: placed_order.get(str(a.get("file") or ""), 10**9))
     placed_captions = {a.get("caption_block_id") for a in assets or [] if a.get("caption_block_id")}
     # Book-wide maps keyed by block id: a figure anchor and its caption may be in different chunks, so a lookup in
     # the anchor's own chunk loses the caption (neither the translation nor the original survived).
@@ -618,6 +632,26 @@ def build_book(ledger: Ledger, job_id: str, assets: list[dict] | None = None, as
                     ch["blocks"].append({"id": f"{a['id']}-n{i}", "kind": "list_item", "text": note,
                                          "source": src_notes[i - 1] if i <= len(src_notes) else "", "level": 1,
                                          "page": a.get("page"), "verified": verified, "image_path": None})
+    known_ids = {b["id"] for c in chunks for b in c["blocks"]}
+    for asset in assets or []:
+        if asset.get("anchor_block_id") in known_ids:
+            continue
+        chapter_no = int(asset.get("chapter", 0) or 0)
+        ch = chapters.setdefault(chapter_no, {"number": chapter_no, "title": "", "blocks": []})
+        cap_id = asset.get("caption_block_id") or ""
+        cap_src = sources.get(cap_id, "")
+        cap, notes = split_caption(translated(cap_id))
+        ch["blocks"].append({"id": asset["id"], "kind": "image", "text": cap, "source": cap_src,
+                             "level": 0, "page": asset.get("page"), "verified": True,
+                             "image_path": str((asset_dir or Path(".")) / asset["file"])})
+        if cap:
+            ch["blocks"].append({"id": f"{asset['id']}-cap", "kind": "caption", "text": cap,
+                                 "source": cap_src, "level": 0, "page": asset.get("page"),
+                                 "verified": True, "image_path": None})
+        for i, note in enumerate(notes, 1):
+            ch["blocks"].append({"id": f"{asset['id']}-n{i}", "kind": "list_item", "text": note,
+                                 "source": "", "level": 1, "page": asset.get("page"),
+                                 "verified": True, "image_path": None})
     if drop_title_heading:
         drop_duplicate_title_headings(chapters.values())
     t = json.loads(job["settings_json"] or "{}").get("translation", {})
@@ -631,7 +665,10 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                formats: list[str] | None = None, split: str = "book", bilingual: bool = False,
                with_figures: bool = True, document=None, layout_fix: bool = True,
                highlight: bool = True, crop_ai: dict | None = None, layout_ai: dict | None = None,
-               visual_ai: dict | None = None, summary: bool = False, summary_ai: object | None = None) -> dict:
+               visual_ai: dict | None = None, table_ai: dict | None = None,
+               review_tables: bool = True, render_colspan: bool = True,
+               cloud_document_transfer: bool = False,
+               summary: bool = False, summary_ai: object | None = None) -> dict:
     """Whole-book gate + atomic Markdown/Obsidian export. Unverified chunks are exported only when allowed and are
     clearly marked."""
     job = ledger.job(job_id)
@@ -657,6 +694,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     staging.mkdir(parents=True)
     assets: list[dict] = []
     crop_report: dict = {}
+    table_reports = list(getattr(document, "table_repair_reports", None) or [])
+    table_review_reports: list[dict] = []
     src = Path(job["source_path"] or "")
     if with_figures and src.suffix.lower() in (".pdf", ".epub") and src.exists():
         try:
@@ -679,9 +718,38 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             assets = [a for a in assets if not (a.get("excluded") or a.get("drop"))]
         except Exception as e:  # noqa: BLE001 - figures must never block the text export
             ledger.event(job_id, "assets_failed", error=str(e)[:300])
+    if review_tables and table_ai and src.suffix.lower() == ".pdf" and src.exists() and document is not None:
+        try:
+            from .tables import review_suspect_tables
+            table_review_reports = review_suspect_tables(
+                document, str(src), table_ai["provider"],
+                cache_path=str(out_root / ".table-review-cache.json"),
+                model=table_ai.get("model") or "default",
+                timeout=int(table_ai.get("timeout") or 600),
+                provider_id=str(table_ai.get("provider_id") or ""),
+                cloud_document_transfer=cloud_document_transfer,
+            )
+        except Exception as e:  # optional vision review must not block a safe text export
+            ledger.event(job_id, "table_review_failed", error=str(e)[:300])
+            table_review_reports = [{"rule": "vision_table_review_failed", "detail": str(e)[:300]}]
     anchors: dict[str, list[dict]] = {}
     for a in assets:
         anchors.setdefault(a.get("anchor_block_id") or "", []).append(a)
+    if assets:
+        from .assets import place_assets
+        by_chapter: dict[int, list[dict]] = {}
+        for asset in assets:
+            by_chapter.setdefault(int(asset.get("chapter", 0) or 0), []).append(asset)
+        ranks: dict[str, int] = {}
+        for chapter_no, entries in by_chapter.items():
+            anchor_ids = list(dict.fromkeys(str(a.get("anchor_block_id") or "") for a in entries))
+            placed = place_assets([f"<!-- src:{anchor} -->" for anchor in anchor_ids], entries, chapter_no)
+            for position, line in enumerate(placed):
+                match = re.search(r"!\[\[assets/([^\]]+)\]\]", line)
+                if match:
+                    ranks[match.group(1)] = position
+        for entries in anchors.values():
+            entries.sort(key=lambda a: ranks.get(str(a.get("file") or ""), 10**9))
     # A caption that belongs to a placed figure is written under that figure, not a second time on its own.
     placed_captions = {a.get("caption_block_id") for a in assets if a.get("caption_block_id")}
     # Book-wide maps keyed by block id: figure anchors and their captions may live in different chunks.
@@ -746,7 +814,11 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                     fence = _fence(text)
                     lines.append(f"{fence}\n{text}\n{fence}")
                 elif b["kind"] == "table":
-                    rows = [[c.strip() for c in r.split(" | ")] for r in text.splitlines()]
+                    from .exporters import _table_cells
+                    rows = [_table_cells(r) for r in text.splitlines() if r.strip()]
+                    if render_colspan:
+                        from .tables import render_colspan as _render_colspan
+                        rows = _render_colspan(rows)
                     for a in anchors.get(b["id"], []):
                         if a.get("cell"):
                             r, col = a["cell"]
@@ -787,6 +859,15 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                         lines.append(source_quote(src_head))
                     if src_notes:
                         lines.append("\n".join(f"> *{n}*" for n in src_notes))
+    for asset in assets:
+        if asset.get("anchor_block_id") in book_src:
+            continue
+        lines = chapters.setdefault(int(asset.get("chapter", 0) or 0), [])
+        cap = translated(asset.get("caption_block_id") or "")
+        head, notes = split_caption(cap)
+        lines.append(f"![[assets/{asset['file']}]]" + (f"\n*{head}*" if head else "")
+                     + "".join(f"\n- {note}" for note in notes))
+        lines.append(f"<!-- src:{asset.get('id', 'asset')} (unanchored picture placed at chapter end) -->")
     index = [f"# {job['title']}", "", f"- Source SHA-256: `{job['source_sha256']}`",
              f"- Target language: `{job['target_language']}`", f"- Status: **{status}**",
              "- Translated with Translate Any Book. Machine translation: compare important passages with the source.",
@@ -802,6 +883,9 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                              "unresolved": len([f for f in ledger.findings(job_id) if f["status"] in ("open", "human")])},
                 "created": time.time()}
     manifest["assets"] = len(assets)
+    if table_reports or table_review_reports:
+        manifest["table_repairs"] = table_reports
+        manifest["table_reviews"] = table_review_reports
     if crop_report:
         manifest["crop_team"] = crop_report
     if summary_result is not None:
@@ -817,7 +901,9 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         from . import exporters
         if export_book is None:
             export_book = build_book(ledger, job_id, assets, staging / "assets")
-        written = exporters.export(export_book, staging / "formats", extra, split=split, bilingual=bilingual)
+        book = export_book
+        written = exporters.export(book, staging / "formats", extra, split=split, bilingual=bilingual,
+                                   render_colspan=render_colspan)
         manifest["formats"] = {f: [str(p.relative_to(staging)) for p in written if p.suffix.lstrip(".") in
                                    (f, "md" if f == "markdown" else f)] for f in extra}
     atomic_write_json(staging / "manifest.json", manifest)

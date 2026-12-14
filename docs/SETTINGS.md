@@ -120,6 +120,8 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.ocr.model` | Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`). | `null` | `qwen2.5vl:7b` |
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
 | `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
+| `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
+| `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
 
 ## Results (export)
 
@@ -129,6 +131,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.split` | 'book' = one file for the whole book. 'chapter' = one file per chapter (handy for long books). | `book` | `chapter` |
 | `export.bilingual` | Show the original text under every translated paragraph, so you can compare them while reading. | `false` | `true` |
 | `export.figures` | Copy the book's pictures and tables into the output and place each one in the section it belongs to, with its caption. | `true` | `false` |
+| `export.render_colspan` | Render the '← same' table marker as a continued merged cell in exported tables instead of showing the marker as cell text. | `true` | `false` |
 | `export.layout_fix` | After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'. | `true` | `false` |
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |

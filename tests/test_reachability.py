@@ -10,11 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "src" / "translate_any_book"
 
 PENDING = {
-    "assets.place_assets", "checks.ocr_junk", 
+    "checks.ocr_junk", 
     "ocr_quality.cross_check", "ocr_quality.figure_text", "ocr_quality.patch_numbers",
     "ocr_quality.rapidocr_engine", "ocr_quality.read_numbers", "ocr_quality.render_figure_text",
-    "tables.render_colspan",
-    "tables.repair_tables", "tables.review_table_with_ai",
+    
+
 }
 INTENTIONAL = {
     "layout_team.clear_ai_cache", "layout_visual.clear_cache", "safeio.sha256_file",
