@@ -874,6 +874,7 @@ def _set_file(entry, name: str, digest: str, width: int, height: int, original: 
 
 
 def _new_id(entries, chapter: int, page: int) -> str:
+    """First free ``<chapter>-p<page>-NN`` id; *entries* must be every entry in use."""
     used = {str(_entry_id(entry)) for entry in entries}
     number = 1
     while True:
@@ -884,8 +885,9 @@ def _new_id(entries, chapter: int, page: int) -> str:
 
 
 def _clone_entry(entry, entries, chapter: int, page: int) -> dict:
+    """Copy of *entry* under a new id that no entry in *entries* already uses."""
     clone = dict(entry)
-    clone["id"] = _new_id(entries + [clone], chapter, page)
+    clone["id"] = _new_id(entries, chapter, page)
     clone["chapter"] = chapter
     clone["page"] = page
     clone["duplicates"] = 0
@@ -964,6 +966,51 @@ def _anchor_before(blocks: list, block) -> str | None:
         if _field(candidate, "page") == _field(block, "page"):
             return _field(candidate, "id")
     return _field(block, "id")
+
+
+def _anchor_above(blocks: list, page_no: int, rect, geometry) -> str | None:
+    """Id of the last block above *rect* on the page, else the page's first block."""
+    above: list[tuple[float, object]] = []
+    first: tuple[float, object] | None = None
+    for block in blocks:
+        if _field(block, "page") != page_no:
+            continue
+        block_rect = geometry.get(id(block))
+        if block_rect is None:
+            continue
+        if first is None or block_rect.y0 < first[0]:
+            first = (block_rect.y0, block)
+        if block_rect.y1 <= pymupdf.Rect(rect).y0 + 1e-6:
+            above.append((block_rect.y1, block))
+    if above:
+        return _field(max(above, key=lambda item: item[0])[1], "id")
+    return _field(first[1], "id") if first is not None else None
+
+
+def _uncovered_pictures(page, layout: _Layout, entries, page_no: int) -> list[pymupdf.Rect]:
+    """Ink components / plugin boxes on a raster page that no entry covers yet."""
+    components = _ink_components(page, layout.words)
+    if len(components) < 2:
+        plugin = _plugin_boxes(page)
+        if len(plugin) >= 2:
+            components = plugin
+    covered: list[pymupdf.Rect] = []
+    for entry in entries:
+        if _entry_page(entry) != page_no or _is_dropped(entry):
+            continue
+        rect = _entry_rect(entry)
+        if rect is not None:
+            covered.append(rect)
+    out: list[pymupdf.Rect] = []
+    for component in components:
+        if _is_full_page(component, page.rect):
+            continue
+        if any(_overlap_ratio(component, other) > 0.4 for other in covered):
+            continue
+        if any(_overlap_ratio(component, other) > 0.4 for other in out):
+            continue
+        out.append(component)
+    return out
 
 
 def _caption_below(page_no, rect, blocks, geometry):
@@ -1269,8 +1316,14 @@ def _split_side_by_side(entry, page, layout: _Layout, captions, asset_dir: Path,
 
 
 def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions,
-                        asset_dir: Path, report: list) -> list[dict]:
-    """Turn a full-page raster entry into caption-anchored / component crops."""
+                        asset_dir: Path, report: list, entries: list = ()) -> list[dict]:
+    """Turn a full-page raster entry into caption-anchored / component crops.
+
+    ``entries`` is the complete manifest (plus anything already created here):
+    every generated id is allocated against it, so splitting a page can never
+    produce a duplicate id that would later target the wrong crop.
+    """
+    used = list(entries)
     rect = _entry_rect(entry)
     if rect is None:
         return [entry]
@@ -1295,7 +1348,7 @@ def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions
             if index == 1:
                 target = dict(entry)
             else:
-                target = _clone_entry(entry, [entry] + made, chapter, page_no)
+                target = _clone_entry(entry, used + made, chapter, page_no)
             name, digest, width, height = _write_crop(
                 page, figure, asset_dir, original, f"-part{index}")
             _set_file(target, name, digest, width, height, original)
@@ -1333,7 +1386,7 @@ def _expand_raster_page(entry, page, layout: _Layout, blocks, geometry, captions
             if index == 1:
                 target = dict(entry)
             else:
-                target = _clone_entry(entry, [entry] + made, chapter, page_no)
+                target = _clone_entry(entry, used + made, chapter, page_no)
             name, digest, width, height = _write_crop(
                 page, component, asset_dir, original, f"-part{index}")
             _set_file(target, name, digest, width, height, original)
@@ -1426,7 +1479,7 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
             captions = _caption_blocks(blocks, page_no, geometry_by_page[page_no], layouts[page_no])
             expanded.extend(_expand_raster_page(
                 entry, page, layouts[page_no], blocks, geometry_by_page[page_no],
-                captions, asset_dir, report,
+                captions, asset_dir, report, entries + expanded,
             ))
         entries = expanded
 
@@ -1475,6 +1528,43 @@ def repair_assets(source_pdf, doc, manifest, asset_dir):
                 entries.append(new_entry)
                 _report(report, R_FIGURE_ADDED, new_entry, page_no,
                         detail="caption had no picture entry; figure cut from the raster page")
+
+            # Pictures on the scan that no entry covers and no caption points at.
+            # Initial extraction skips the whole raster when the page has an OCR
+            # text layer, so without this pass an uncaptioned diagram is lost
+            # (finding 53).
+            index = 0
+            for component in _uncovered_pictures(page, layout, entries, page_no):
+                index += 1
+                chapter = _chapter_for_page(blocks, page_no)
+                name, digest, width, height = _write_crop(
+                    page, component, asset_dir, f"p{page_no:04d}-picture-{index}.png")
+                caption, _cap_rect = _caption_below(
+                    page_no, component, blocks, geometry_by_page[page_no])
+                caption_id = None
+                if caption is not None and is_figure_caption(_block_text(caption)):
+                    used_captions = {_entry_caption_id(item) for item in entries}
+                    if _field(caption, "id") not in used_captions:
+                        caption_id = _field(caption, "id")
+                new_entry = {
+                    "id": _new_id(entries, chapter, page_no),
+                    "kind": "image",
+                    "chapter": chapter,
+                    "page": page_no,
+                    "bbox": [round(float(v), 3) for v in component],
+                    "file": name,
+                    "sha256": digest,
+                    "width": int(width),
+                    "height": int(height),
+                    "caption_block_id": caption_id,
+                    "anchor_block_id": caption_id or _anchor_above(
+                        blocks, page_no, component, geometry_by_page[page_no]),
+                    "caption": _block_text(caption) if caption_id and caption else None,
+                    "duplicates": 0,
+                }
+                entries.append(new_entry)
+                _report(report, R_ORPHAN, new_entry, page_no,
+                        detail="picture on a raster page had no entry; crop added")
 
         # 3. Raster pictures that no entry covers: add them before their caption.
         for page_no in range(1, pdf.page_count + 1):

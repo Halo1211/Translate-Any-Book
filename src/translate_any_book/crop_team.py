@@ -42,7 +42,9 @@ Reply with JSON only: {"bad":[{"n":3,"k":"cut","side":"right"},{"n":7,"k":"dupli
 
 def _entries(manifest):
     items = manifest.get("assets", manifest) if isinstance(manifest, dict) else manifest
-    return [e for e in items if e.get("kind", "image") in ("image", "table", "figure")]
+    # Generated table crops are crops too: they must be checked like any figure.
+    return [e for e in items
+            if e.get("kind", "image") in ("image", "table", "figure", "table_image")]
 
 
 def _file(entry, asset_dir) -> Path:

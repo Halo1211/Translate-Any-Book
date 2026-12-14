@@ -141,13 +141,37 @@ def _build_blocks_with_chapters(items: list[tuple[str, str, int]]) -> tuple[_Bui
     return builder, first_heading
 
 
+# Archive expansion budgets.  ``max_bytes`` limits the *source* file; the
+# declared uncompressed size is allowed to grow at most 20x, and never past
+# these absolute ceilings (a default run previously allowed 10 GB).
+_UNCOMPRESSED_TOTAL_LIMIT = 1_000_000_000      # 1 GB for the whole archive
+_UNCOMPRESSED_ENTRY_LIMIT = 200_000_000        # 200 MB for a single member
+_EXPANSION_ALLOWANCE = 20
+
+
 def _check_zip_bomb(raw: bytes, max_bytes: int) -> None:
+    """Reject an archive whose declared uncompressed size is unbounded.
+
+    The declared sizes are read from the central directory, so nothing is
+    decompressed here; the limits are checked before any member is handed to
+    the EPUB/DOCX reader.
+    """
+    total_limit = min(max_bytes * _EXPANSION_ALLOWANCE, _UNCOMPRESSED_TOTAL_LIMIT)
+    entry_limit = min(max_bytes * _EXPANSION_ALLOWANCE, _UNCOMPRESSED_ENTRY_LIMIT)
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        total = sum(info.file_size for info in zf.infolist())
-    if total > max_bytes * 20:
+        infos = zf.infolist()
+    total = 0
+    for info in infos:
+        if info.file_size > entry_limit:
+            raise ValueError(
+                f"zip bomb detected: entry {info.filename!r} declares "
+                f"{info.file_size} bytes (max {entry_limit} per entry)"
+            )
+        total += info.file_size
+    if total > total_limit:
         raise ValueError(
             f"zip bomb detected: uncompressed size {total} bytes exceeds "
-            f"20x max_bytes ({max_bytes * 20})"
+            f"the limit of {total_limit} bytes"
         )
 
 
@@ -158,9 +182,17 @@ def _check_zip_bomb(raw: bytes, max_bytes: int) -> None:
 
 def extract(path: str | Path, *, max_bytes: int = 500_000_000) -> Document:
     p = Path(path).resolve()   # absolute: jobs are exported/checked later, possibly from another folder
-    raw = p.read_bytes()
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        raise ValueError(f"cannot read {p}: {exc}") from exc
+    if size > max_bytes:
+        raise ValueError(f"file too large: {size} bytes (max {max_bytes})")
+    # Bounded read: never allocate more than the limit, even if the file grows.
+    with p.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
     if len(raw) > max_bytes:
-        raise ValueError(f"file too large: {len(raw)} bytes (max {max_bytes})")
+        raise ValueError(f"file too large: more than {max_bytes} bytes (max {max_bytes})")
 
     sha = hashlib.sha256(raw).hexdigest()
     ext = p.suffix.lower()
@@ -176,7 +208,8 @@ def extract(path: str | Path, *, max_bytes: int = 500_000_000) -> Document:
     if fmt == "epub":
         return _extract_epub(p, sha)
     if fmt in ("txt", "md"):
-        return _extract_txt_md(raw.decode("utf-8-sig", errors="replace"), p, fmt, sha)
+        text, encoding = _decode_text(raw)
+        return _extract_txt_md(text, p, fmt, sha, encoding)
     if fmt == "html":
         return _extract_html(raw, p, sha)
     if fmt == "docx":
@@ -288,19 +321,48 @@ _TXT_CHAPTER = re.compile(
     r"rozdzia[lł]|глава|chương)\b[^\n]{0,70}|第[^\n]{1,6}[章回][^\n]{0,40})[ \t]*(?=\n\s*\n|\Z)")
 
 
-def _extract_txt_md(text: str, path: Path, fmt: str, sha: str) -> Document:
+def _decode_text(raw: bytes) -> tuple[str, str | None]:
+    """Decode a plain-text book without ever inserting replacement characters.
+
+    A BOM wins.  Otherwise UTF-8 is tried strictly and, for the many older
+    books in Western single-byte encodings, CP1252 (then Latin-1, which cannot
+    fail) is used instead of ``errors="replace"``.  The fallback name is
+    returned so the caller can warn the user.
+    """
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig"), None
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), None
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        pass
+    for encoding in ("cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("text file could not be decoded as UTF-8, UTF-16, CP1252 or Latin-1")
+
+
+def _extract_txt_md(text: str, path: Path, fmt: str, sha: str,
+                    encoding: str | None = None) -> Document:
     if fmt == "txt":   # plain text has no heading markup: chapter lines become chapter headings
         text = _TXT_CHAPTER.sub(lambda m: "# " + m.group(1).strip(), text.replace("\r\n", "\n"))
     items = _parse_md_items(text)
     builder, first_heading = _build_blocks_with_chapters(items)
     title = first_heading or path.stem
+    warnings = (
+        [f"text file is not valid UTF-8; decoded as {encoding} - check special characters"]
+        if encoding else []
+    )
     return Document(
         title=title,
         source_path=str(path),
         source_sha256=sha,
         format=fmt,
         blocks=builder.blocks,
-        warnings=[],
+        warnings=warnings,
         chapters=builder.chapters,
     )
 
@@ -554,6 +616,40 @@ def _join_lines_dehyphen(lines: list[str]) -> str:
 
 _CAPTION_RE = re.compile(r"^(?:figure|fig\.|table|tab\.|gambar|tabel|chart|diagram)\s*[A-Z]?\d+(?:[.\-]\d+)*[.:)]?\s", re.I)
 
+# A line repeated on most pages is only page furniture when it sits in the top
+# or bottom margin band, at the same place on every page.  Repeated body text
+# (a chorus, a refrain, a repeated table row) must survive.
+HEADER_BAND = 0.15          # top share of the page height
+FOOTER_BAND = 0.18          # bottom share of the page height
+REPEAT_POSITION_TOLERANCE = 12.0   # pt of drift allowed between pages
+
+
+def _is_margin_repeat(hits, page_heights, total_pages: int) -> bool:
+    """True when *hits* (page, line bbox) are all in a page margin, at one place.
+
+    ``hits`` are ``(page_no, (x0, y0, x1, y1))`` in page coordinates.
+    """
+    if total_pages < 2 or not hits:
+        return False
+    pages = {page for page, _bbox in hits}
+    if len(pages) < 2 or len(pages) <= total_pages / 2:
+        return False
+    tops: list[float] = []
+    lefts: list[float] = []
+    for page, bbox in hits:
+        height = page_heights.get(page) or 0.0
+        if not height:
+            return False
+        x0, y0, _x1, y1 = (float(v) for v in bbox)
+        in_header = y0 <= height * HEADER_BAND
+        in_footer = y1 >= height * (1.0 - FOOTER_BAND)
+        if not (in_header or in_footer):
+            return False
+        tops.append(y0)
+        lefts.append(x0)
+    return (max(tops) - min(tops) <= REPEAT_POSITION_TOLERANCE
+            and max(lefts) - min(lefts) <= REPEAT_POSITION_TOLERANCE)
+
 
 def _reading_order(blocks: list[dict]) -> list[dict]:
     """Column-aware reading order per page.
@@ -603,17 +699,19 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         total_pages = doc.page_count
 
         all_sizes: list[float] = []
-        page_line_sets: list[set[str]] = []
         page_char_counts: list[int] = []
         # per page: list of (block_bbox, [ (line_bbox, [(text, size), ...]), ... ])
         pages_blocks: list[list[tuple]] = []
         page_widths: list[float] = []
+        page_heights: dict[int, float] = {}
+        # repeated-line candidates: normalised text -> [(page_no, line bbox), ...]
+        line_hits: dict[str, list[tuple[int, tuple]]] = {}
 
         for pno in range(total_pages):
             page = doc.load_page(pno)
             page_widths.append(page.rect.width)
+            page_heights[pno + 1] = page.rect.height
             d = page.get_text("dict")
-            line_set: set[str] = set()
             char_count = 0
             blocks_info: list[tuple] = []
             for block in d.get("blocks", []):
@@ -631,12 +729,14 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                             all_sizes.append(span.get("size", 0.0))
                             spans_info.append((t, span.get("size", 0.0)))
                     if line_text.strip():
-                        line_set.add(_norm_inline(line_text))
+                        key = _norm_inline(line_text)
+                        line_hits.setdefault(key, []).append(
+                            (pno + 1, tuple(line.get("bbox") or (0, 0, 0, 0)))
+                        )
                     if spans_info:
                         lines_info.append((line.get("bbox"), spans_info))
                 if lines_info:
                     blocks_info.append((block.get("bbox"), lines_info))
-            page_line_sets.append(line_set)
             page_char_counts.append(char_count)
             pages_blocks.append(blocks_info)
 
@@ -647,13 +747,12 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         median = statistics.median(all_sizes) if all_sizes else 0.0
         threshold = median * 1.25
 
-        # repeated header/footer lines (>50% of pages, exact match)
-        line_page_count: dict[str, int] = {}
-        for line_set in page_line_sets:
-            for lt in line_set:
-                line_page_count[lt] = line_page_count.get(lt, 0) + 1
-        repeated = {lt for lt, c in line_page_count.items()
-                    if c >= 2 and c > total_pages / 2}
+        # repeated header/footer lines: >50% of pages, in a margin band, in the
+        # same place on every page (repeated body text stays).
+        repeated = {
+            text for text, hits in line_hits.items()
+            if _is_margin_repeat(hits, page_heights, total_pages)
+        }
 
         removed_repeated: dict[str, int] = {}
         raw_blocks: list[dict] = []
@@ -777,6 +876,13 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
 # --------------------------------------------------------------------------- #
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+# Block-level containers whose children are read in document order.  Content
+# controls (``w:sdt``) are extremely common in structured/generated files and
+# used to be skipped silently.
+_DOCX_CONTAINERS = ("sdt", "sdtContent", "customXml")
+_DOCX_CONTAINER_TAGS = frozenset(f"{_W}{name}" for name in _DOCX_CONTAINERS)
 
 
 def _docx_para_style(p: ET.Element) -> str | None:
@@ -788,8 +894,26 @@ def _docx_para_style(p: ET.Element) -> str | None:
     return None
 
 
+def _docx_run_text(element: ET.Element) -> str:
+    """Text of a paragraph (or table cell) in document order.
+
+    ``w:tab`` and ``w:br``/``w:cr`` become whitespace so ``foo<tab/>bar<br/>baz``
+    does not turn into ``foobarbaz``, and OMML equation text (``m:t``) is kept.
+    """
+    parts: list[str] = []
+    for node in element.iter():
+        tag = node.tag
+        if tag == f"{_W}t" or tag == f"{_M}t":
+            parts.append(node.text or "")
+        elif tag == f"{_W}tab":
+            parts.append("\t")
+        elif tag == f"{_W}br" or tag == f"{_W}cr":
+            parts.append(" ")
+    return "".join(parts)
+
+
 def _docx_para_text(p: ET.Element) -> str:
-    return "".join((t.text or "") for t in p.iter(f"{_W}t"))
+    return _docx_run_text(p)
 
 
 def _docx_is_list(p: ET.Element) -> bool:
@@ -812,13 +936,19 @@ def _docx_ilvl(p: ET.Element) -> int:
     return 0
 
 
+def _docx_cell_text(tc: ET.Element) -> str:
+    """Cell text: its paragraphs joined with a space, so they never glue together."""
+    parts = [_docx_para_text(p) for p in tc.iter(f"{_W}p")]
+    text = _norm_inline(" ".join(part for part in parts if part.strip()))
+    if text:
+        return text
+    return _norm_inline(_docx_run_text(tc))
+
+
 def _docx_table_text(tbl: ET.Element) -> str:
     rows: list[str] = []
     for tr in tbl.findall(f"{_W}tr"):
-        cells = [
-            _norm_inline("".join((t.text or "") for t in tc.iter(f"{_W}t")))
-            for tc in tr.findall(f"{_W}tc")
-        ]
+        cells = [_docx_cell_text(tc) for tc in tr.findall(f"{_W}tc")]
         if cells:
             rows.append(" | ".join(cells))
     return "\n".join(rows)
@@ -839,6 +969,30 @@ def _docx_core_title(raw: bytes) -> str | None:
     return None
 
 
+def _docx_body_items(container: ET.Element, items: list[tuple[str, str, int]]) -> None:
+    """Collect body items in document order, descending into content controls."""
+    for child in container:
+        tag = child.tag
+        if tag == f"{_W}p":
+            text = _docx_para_text(child)
+            if not text.strip():
+                continue
+            style = _docx_para_style(child)
+            m = re.match(r"heading([1-6])", style or "", re.IGNORECASE)
+            if m:
+                items.append(("heading", text, int(m.group(1))))
+            elif _docx_is_list(child):
+                items.append(("list_item", text, _docx_ilvl(child) + 1))
+            else:
+                items.append(("paragraph", text, 0))
+        elif tag == f"{_W}tbl":
+            table_text = _docx_table_text(child)
+            if table_text.strip():
+                items.append(("table", table_text, 0))
+        elif tag in _DOCX_CONTAINER_TAGS:
+            _docx_body_items(child, items)
+
+
 def _extract_docx(raw: bytes, path: Path, sha: str) -> Document:
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         data = zf.read("word/document.xml")
@@ -847,23 +1001,7 @@ def _extract_docx(raw: bytes, path: Path, sha: str) -> Document:
     body = root.find(f"{_W}body")
     items: list[tuple[str, str, int]] = []
     if body is not None:
-        for child in body:
-            if child.tag == f"{_W}p":
-                text = _docx_para_text(child)
-                if not text.strip():
-                    continue
-                style = _docx_para_style(child)
-                m = re.match(r"heading([1-6])", style or "", re.IGNORECASE)
-                if m:
-                    items.append(("heading", text, int(m.group(1))))
-                elif _docx_is_list(child):
-                    items.append(("list_item", text, _docx_ilvl(child) + 1))
-                else:
-                    items.append(("paragraph", text, 0))
-            elif child.tag == f"{_W}tbl":
-                table_text = _docx_table_text(child)
-                if table_text.strip():
-                    items.append(("table", table_text, 0))
+        _docx_body_items(body, items)
 
     builder, first_heading = _build_blocks_with_chapters(items)
     title = _docx_core_title(raw) or first_heading or path.stem

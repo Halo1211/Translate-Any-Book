@@ -84,9 +84,23 @@ def check_file(path: Path) -> list[str]:
     return errors
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parent
-    files = sorted(path for path in root.rglob("*.md") if ".git" not in path.parts)
+def repository_root() -> Path:
+    """The repository root: the ``scripts`` folder's parent, not ``scripts``."""
+    return Path(__file__).resolve().parents[1]
+
+
+def collect_markdown(root: Path) -> list[Path]:
+    root = Path(root)
+    return sorted(path for path in root.rglob("*.md") if ".git" not in path.parts)
+
+
+def validate(root: Path) -> int:
+    """Check every Markdown file under *root*; return the process exit code."""
+    root = Path(root)
+    files = collect_markdown(root)
+    if not files:
+        print(f"FAILED: no Markdown file found under {root} - wrong root?")
+        return 1
     errors = [error for path in files for error in check_file(path)]
     if errors:
         print("\n".join(errors))
@@ -101,6 +115,16 @@ def main() -> int:
             pass
     print(f"OK: {blocks} Mermaid block(s) in {len(files)} Markdown file(s); valid starts and balanced brackets/quotes.")
     return 0
+
+
+def main(argv=None) -> int:
+    """``main()`` checks the repository; ``main([root])`` checks another tree."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) > 1:
+        print("usage: check_mermaid.py [repository root]")
+        return 2
+    root = Path(argv[0]).resolve() if argv else repository_root()
+    return validate(root)
 
 
 if __name__ == "__main__":

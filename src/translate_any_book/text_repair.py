@@ -1219,23 +1219,41 @@ def _function_words(lang: str) -> set[str]:
     return words
 
 
+# A run of function words longer than this is not a word that lost its spaces
+# (the longest English ones are ~20 characters); capping also bounds the work.
+MAX_SPLIT_TOKEN = 60
+
+
 def _split_function_words(token: str, words: set[str]) -> list[str] | None:
+    """Split *token* into function words, or ``None`` when that is not plausible.
+
+    Iterative dynamic programming (no recursion, so a pathological token cannot
+    exhaust the stack) with the fewest parts winning over longer splits.  Tokens
+    longer than :data:`MAX_SPLIT_TOKEN` are never segmented: they are junk from
+    a broken PDF/EPUB, not a glued phrase.
+    """
     lowered = token.lower()
-    if lowered in words:
+    if lowered in words or len(lowered) > MAX_SPLIT_TOKEN:
         return None
-    ordered = sorted(words, key=len, reverse=True)
-
-    def walk(rest: str, parts: list[str]) -> list[str] | None:
-        if not rest:
-            return parts if len(parts) >= 2 else None
+    ordered = sorted((word for word in words if word), key=len, reverse=True)
+    if not ordered:
+        return None
+    # best[i] = shortest split of lowered[:i], or None when unreachable
+    best: list[list[str] | None] = [None] * (len(lowered) + 1)
+    best[0] = []
+    for i in range(len(lowered)):
+        parts = best[i]
+        if parts is None:
+            continue
         for word in ordered:
-            if word and rest.startswith(word):
-                found = walk(rest[len(word):], parts + [word])
-                if found:
-                    return found
-        return None
-
-    return walk(lowered, [])
+            if not lowered.startswith(word, i):
+                continue
+            end = i + len(word)
+            candidate = parts + [word]
+            if best[end] is None or len(candidate) < len(best[end]):
+                best[end] = candidate
+    result = best[len(lowered)]
+    return result if result and len(result) >= 2 else None
 
 
 def _doc_word_stats(blocks) -> tuple[Counter, Counter]:
@@ -1283,10 +1301,18 @@ def _repair_text_fixes(doc: Document, lang: str, report: _Report) -> Document:
             words |= _function_words(pack.stem)
     blocks = list(doc.blocks)
 
-    # 1. letter-spaced runs ("J A W A N" -> "JAWAN")
+    # 1. letter-spaced runs ("J A W A N" -> "JAWAN").  Only an all-capitals
+    # heading can be display type with added letter spacing; in a paragraph the
+    # same shape is a list of options or an abbreviation ("Choose A B C D.") and
+    # must not be rewritten (finding 59).
     for i, block in enumerate(blocks):
+        if block.kind != "heading":
+            continue
+        text = block.text
+        if any(char.islower() for char in text):
+            continue
         new, n = re.subn(
-            r"\b(?:[A-Z] ){3,}[A-Z]\b", lambda m: m.group(0).replace(" ", ""), block.text
+            r"\b(?:[A-Z] ){3,}[A-Z]\b", lambda m: m.group(0).replace(" ", ""), text
         )
         if n:
             blocks[i] = replace(block, text=new)

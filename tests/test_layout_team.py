@@ -127,14 +127,16 @@ def test_safe_fixes(rule, md, expected):
     assert words(fixed) == words(md)
 
 
-def test_lay003_fix_removes_repeated_heading_once():
+def test_lay003_fix_leaves_heading_prefix_in_prose():
+    # Finding 54: a paragraph may legitimately start with the words of its
+    # heading; deleting them silently changed the book's prose.
     md = "### Abses otak\n\nAbses otak akibat infeksi.\n"
     fixed, applied = lt.fix_markdown(md)
-    assert "LAY003" in applied
-    assert fixed == "### Abses otak\n\nakibat infeksi.\n"
-    before, after = words(md), words(fixed)
-    assert before - after == Counter({"abses": 1, "otak": 1})
-    assert after - before == Counter()
+    assert "LAY003" not in applied
+    assert fixed == md
+    assert words(fixed) == words(md)
+    # still reported so a human can look at it
+    assert "LAY003" in ids(md)
 
 
 def test_lay003_fix_same_line_duplicate():
@@ -164,9 +166,18 @@ def test_ai_accepts_answer_that_only_reindents():
     assert lt.ai_fix("- parent\n- child", stub, "m", 10) == "- parent\n    - child"
 
 
-def test_ai_accepts_removal_of_one_glued_heading():
+def test_ai_rejects_removal_of_a_heading_prefix():
+    # Finding 54/55: "### X" + paragraph starting with "X" is indistinguishable
+    # from prose, so the AI may not delete those words.
     chunk = "### Abses otak\n\nAbses otak akibat infeksi."
     answer = "### Abses otak\n\nakibat infeksi."
+    assert lt.ai_fix(chunk, StubProvider([answer]), "m", 10) == chunk
+
+
+def test_ai_accepts_removal_of_a_same_line_duplicate():
+    # The repeated phrase is inside one line: that is structural evidence.
+    chunk = "Abses otak Abses otak akibat infeksi."
+    answer = "Abses otak akibat infeksi."
     assert lt.ai_fix(chunk, StubProvider([answer]), "m", 10) == answer
 
 
