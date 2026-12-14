@@ -67,7 +67,14 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
     only reported in ``doc.warnings``; nothing is sent to a vision model."""
     ex = ex or {}
     from .watermark import strip_watermarks
-    doc = extract(path)
+    try:
+        doc = extract(path, options=ex)
+    except TypeError as exc:
+        # A few public callers/tests wrap the old one-argument extractor. Keep
+        # that seam usable while production extraction receives its settings.
+        if "options" not in str(exc):
+            raise
+        doc = extract(path)
     doc, _wm = strip_watermarks(doc, enabled=ex.get("strip_watermarks", True),
                                 min_pages=int(ex.get("watermark_min_pages", 3)),
                                 extra_patterns=ex.get("watermark_patterns") or ())
@@ -75,6 +82,12 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
         from .text_repair import repair_text
         doc, rep = repair_text(doc, path)
         doc.warnings.extend(rep.get("warnings", []))
+    if doc.format == "pdf" and ex.get("repair_pdf_glyphs", True):
+        from .text_repair import repair_pdf_glyphs
+        doc, glyph_reports = repair_pdf_glyphs(
+            doc, path, approved_words=ex.get("glyph_vocabulary") or ()
+        )
+        doc.warnings.extend(glyph_reports)
     if doc.format == "pdf":
         if ex.get("repair_pdf_reading_order", True):
             from .pdf_repair import repair

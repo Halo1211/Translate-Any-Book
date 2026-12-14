@@ -882,6 +882,19 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 "findings": {"total": len(ledger.findings(job_id)),
                              "unresolved": len([f for f in ledger.findings(job_id) if f["status"] in ("open", "human")])},
                 "created": time.time()}
+    if document is not None and getattr(document, "format", "") == "epub":
+        sup_chars = set("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ")
+        translated_superscripts = sum(
+            char in sup_chars
+            for chunk in chunks
+            for text in (chunk.get("translation") or {}).values()
+            for char in text
+        )
+        manifest["superscripts"] = {
+            "source_marks": int(getattr(document, "superscript_count", 0) or 0),
+            "exported_marks": translated_superscripts,
+            "preserved": translated_superscripts >= int(getattr(document, "superscript_count", 0) or 0),
+        }
     manifest["assets"] = len(assets)
     if table_reports or table_review_reports:
         manifest["table_repairs"] = table_reports

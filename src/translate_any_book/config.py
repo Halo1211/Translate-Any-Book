@@ -45,6 +45,9 @@ DEFAULTS: dict = {
     },
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
                    "repair_pdf_reading_order": True, "repair_text": True,
+                   "follow_epub_links": True, "preserve_superscripts": True,
+                   "repair_pdf_chapters": True, "repair_pdf_glyphs": True,
+                   "repair_pdf_table_symbols": True, "glyph_vocabulary": [],
                    "repair_tables": True, "review_tables_with_ai": True,
                    "ocr": {"enabled": False, "endpoint": "http://127.0.0.1:11434", "model": None, "dpi": 200}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
@@ -161,10 +164,19 @@ def _type_problems(d: dict) -> list[str]:
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
             errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
-    for key in ("repair_tables", "review_tables_with_ai"):
+    for key in ("repair_tables", "review_tables_with_ai", "follow_epub_links",
+                "preserve_superscripts", "repair_pdf_chapters", "repair_pdf_glyphs",
+                "repair_pdf_table_symbols", "repair_text", "repair_pdf_reading_order",
+                "strip_watermarks"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"extraction.{key} must be true or false (got {v!r})")
+    vocabulary = sec("extraction").get("glyph_vocabulary")
+    if vocabulary is not None and (
+        not isinstance(vocabulary, list)
+        or any(not isinstance(word, str) or not word.strip() for word in vocabulary)
+    ):
+        errs.append("extraction.glyph_vocabulary must be a list of non-empty words")
     for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "visual_check", "render_colspan"):
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):

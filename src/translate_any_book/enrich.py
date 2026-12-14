@@ -268,6 +268,12 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
     gram_positions = _gram_positions(src_words)
 
     total = found = skipped = 0
+    skipped_preserved = 0
+    preserved_reference_text = [
+        " ".join(_norm_words(item.get("text", "")))
+        for item in (getattr(doc, "skipped_content", None) or [])
+        if item.get("reason") == "bibliography/reference section"
+    ]
     missing = []
     source_problem = None
     source_has_text = False
@@ -282,6 +288,13 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
             skipped += 1
             continue
         for s in _sentences(text):
+            sentence_words = _norm_words(s)
+            normalized_sentence = " ".join(sentence_words)
+            if len(sentence_words) >= 3 and any(
+                normalized_sentence in reference for reference in preserved_reference_text
+            ):
+                skipped_preserved += 1
+                continue
             total += 1
             ok = _ordered_evidence(s, src_words, gram_positions)
             if ok:
@@ -310,6 +323,8 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
         "source_sentences": total,
         "found_in_extraction": found,
         "skipped_reference_pages": skipped,
+        "skipped_reference_sentences": skipped_preserved,
+        "skipped_reference_text_blocks": len(getattr(doc, "skipped_content", None) or []),
         "extraction_coverage_percent": round(100 * found / total, 2) if total else None,   # None = not measured
         "missing_from_extraction": len(missing),
         "missing": missing[:limit],

@@ -120,6 +120,12 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.ocr.model` | Name of the vision model installed in Ollama that reads the scanned pages (see `ollama list`). | `null` | `qwen2.5vl:7b` |
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
 | `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
+| `extraction.follow_epub_links` | Follow local EPUB links to XHTML descriptions outside the reading order and attach their text to the chapter that links to them. External web links are never opened. | `true` | `false` |
+| `extraction.preserve_superscripts` | Keep EPUB <sup> footnotes and citations visibly superscripted through translation and export. Turn off only if your reader cannot display Unicode superscript characters. | `true` | `false` |
+| `extraction.repair_pdf_chapters` | Use deeper PDF contents entries or clearly printed chapter openers when bookmarks are too broad, and skip citation-only bibliography sections. Skipped source text is retained in the preparation record and reported. | `true` | `false` |
+| `extraction.repair_pdf_glyphs` | Conservatively repair known damaged PDF ligature glyphs before translation. Every substitution is reported; uncertain text is left unchanged. | `true` | `false` |
+| `extraction.glyph_vocabulary` | Optional list of words you have verified in this book. TAB may use these words as evidence when a PDF glyph is missing; it never invents a repair from a guess alone. | `[]` | `[inflammatory, refined]` |
+| `extraction.repair_pdf_table_symbols` | Re-read PDF table cells from positioned font spans and remap only recognized symbol fonts. Numeric evidence is checked before a cell is changed. | `true` | `false` |
 | `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
 | `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
 
