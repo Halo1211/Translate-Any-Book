@@ -573,7 +573,7 @@ class Engine:
                                  state="translated")
 
     # ----------------------------------------------------------------- scheduler
-    def run(self, job_id: str, limit: int | None = None) -> dict:
+    def run(self, job_id: str, limit: int | None = None, *, book_repair: bool = False) -> dict:
         lease = int(self.cfg["orchestration"]["lease_seconds"])
         if not self.db.acquire_lease(job_id, self.owner, lease):
             raise JobBusy("another TAB window is still working on this job. Wait for it to finish, or stop it "
@@ -582,7 +582,26 @@ class Engine:
         stop_reason = None
         errors = 0
         try:
-            todo_all = self.db.chunks(job_id, ("pending", "translated", "reviewing", "repairing"))
+            repair_blocks: dict[str, set[str]] = {}
+            repair_finding_ids: dict[str, list[int]] = {}
+            if book_repair:
+                # One explicit book-wide pass over only blocks with open findings. Human-owned findings are never
+                # overridden; they remain blocked for the user to decide.
+                todo_all = []
+                for chunk in self.db.chunks(job_id):
+                    open_findings = self.db.findings(job_id, chunk["id"], "open")
+                    block_ids = {f["block_id"] for f in open_findings if f.get("block_id")}
+                    if not block_ids:
+                        continue
+                    repair_blocks[chunk["id"]] = block_ids
+                    repair_finding_ids[chunk["id"]] = [finding["id"] for finding in open_findings]
+                    self.db.update_chunk(job_id, chunk["id"], state="translated", repairs=0,
+                                         note="book-wide second repair pass")
+                    todo_all.append({**chunk, "state": "translated", "repairs": 0,
+                                     "blocks": [b for b in chunk["blocks"] if b["id"] in block_ids]})
+                    self.db.event(job_id, "book_repair_queued", chunk=chunk["id"], blocks=sorted(block_ids))
+            else:
+                todo_all = self.db.chunks(job_id, ("pending", "translated", "reviewing", "repairing"))
             # A limit that leaves work behind is a deliberate small test; a full run ending partial is unfinished work.
             limit_reached = limit is not None and len(todo_all) > max(0, limit)
             todo = todo_all[:max(0, limit)] if limit is not None else todo_all
@@ -597,6 +616,16 @@ class Engine:
                         self.db.renew_lease(job_id, self.owner, lease)
                         if r == "error":
                             errors += 1
+                        if book_repair:
+                            if r in ("passed", "blocked"):
+                                for fid in repair_finding_ids.get(futs[f], []):
+                                    self.db.decide_finding(job_id, fid, "superseded", "book_repair",
+                                                           "re-reviewed in explicit book-wide second pass")
+                            unresolved = (self.db.findings(job_id, futs[f], "open")
+                                          + self.db.findings(job_id, futs[f], "human"))
+                            if unresolved:
+                                self.db.update_chunk(job_id, futs[f], state="blocked",
+                                                     note=f"{len(unresolved)} finding(s) remain after book-wide pass")
                         if isinstance(r, Paused) and not stop_reason:
                             stop_reason = str(r)
                             self._stop.set()
@@ -686,6 +715,46 @@ def _fewer_sentences(source: str, draft: str | None) -> bool:
 def _word_counts(text: str) -> Counter:
     """Words (letters/digits, any script), lower-cased; Markdown marks such as == ** [[ ]] are ignored."""
     return Counter(w.lower() for w in re.findall(r"[^\W_]+", text or ""))
+
+
+def _audit_output_blocks(chunks: list[dict], notes: list[Path], target_language: str,
+                        source_language: str = "auto") -> dict:
+    """Compare each translated block with the Markdown region immediately before its source marker."""
+    from . import checks
+    note_text = [(p.name, p.read_text(encoding="utf-8")) for p in notes if p.exists()]
+    blocks = [b for chunk in chunks for b in chunk["blocks"]]
+    detected_source = (checks.detect_language([b.get("text", "") for b in blocks])
+                       if source_language == "auto" else source_language)
+    findings = []
+    missing_total = 0
+    for block in blocks:
+        bid = str(block["id"])
+        rendered = None
+        note_name = None
+        for name, text in note_text:
+            matches = list(re.finditer(r"<!--\s*src:" + re.escape(bid) + r"(?:\s|--)", text))
+            if matches:
+                marker = matches[-1]
+                prior = list(re.finditer(r"<!--\s*src:[^>]*-->", text[:marker.start()]))
+                start = prior[-1].end() if prior else 0
+                rendered, note_name = text[start:marker.start()], name
+                break
+        translation = next((str((c.get("translation") or {}).get(bid, ""))
+                            for c in chunks if any(str(b.get("id")) == bid for b in c["blocks"])), "")
+        absent = _word_counts(translation) - _word_counts(rendered or "")
+        if absent:
+            missing_total += sum(absent.values())
+            findings.append({"block_id": bid, "note": note_name, "kind": "missing_exported_words",
+                             "missing_words": sum(absent.values()), "examples": sorted(absent)[:10]})
+        for issue in checks.check_block(block, translation, src_lang=detected_source,
+                                        tgt_lang=target_language):
+            problem = issue.get("problem", "")
+            if ("untranslated source-language" in problem
+                    or "translation much shorter than source" in problem):
+                findings.append({"block_id": bid, "note": note_name, "kind": "translation_quality",
+                                 "severity": issue.get("severity"), "detail": problem})
+    return {"checked_blocks": len(blocks), "missing_words": missing_total, "findings": findings,
+            "unresolved": len(findings)}
 
 
 def drop_duplicate_title_headings(chapters) -> None:
@@ -983,6 +1052,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     except (TypeError, ValueError):
         extraction_cfg = {}
     chunks = ledger.chunks(job_id)
+    settings_data = json.loads(job.get("settings_json") or "{}")
+    export_settings = settings_data.get("export") or {}
     counts = ledger.counts(job_id)
     complete = all(c["state"] in DONE_STATES for c in chunks)
     if not complete and not allow_unverified:
@@ -1254,6 +1325,12 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                              "unresolved": len([f for f in ledger.findings(job_id) if f["status"] in ("open", "human")])},
                 "created": time.time()}
     manifest["assets"] = len(assets)
+    if assets:
+        manifest["asset_inventory"] = [
+            {k: a.get(k) for k in ("id", "file", "kind", "page", "chapter", "caption_block_id",
+                                   "anchor_block_id", "excluded", "excluded_reason", "fixed_from")}
+            for a in assets
+        ]
     if table_reports or table_review_reports:
         manifest["table_repairs"] = table_reports
         manifest["table_reviews"] = table_review_reports
@@ -1294,7 +1371,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         pack = _pack(job["target_language"] or "generic")
         for note in sorted(staging.glob("[0-9][0-9][0-9]*.md")):
             atomic_write_text(note, emphasize(note.read_text(encoding="utf-8"), pack))
-    if layout_fix or (highlight and audit_emphasis):
+    if layout_fix or (highlight and audit_emphasis) or export_settings.get("finished_note_audit", True):
         from .layout_team import run_layout_team
         try:
             emphasis_audit_fn = None
@@ -1311,13 +1388,18 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                                              "detail": item["detail"]})
                     return findings
 
-            if highlight and audit_emphasis:
-                lrep = run_layout_team(staging, ai=layout_ai if layout_fix else None, fix=layout_fix,
-                                       extra_audit=emphasis_audit_fn)
-            elif layout_fix:
-                lrep = run_layout_team(staging, ai=layout_ai)
-            else:
-                lrep = run_layout_team(staging, ai=None, fix=False)
+            import inspect
+            supported = inspect.signature(run_layout_team).parameters
+            layout_kwargs = {}
+            if "ai" in supported:
+                layout_kwargs["ai"] = layout_ai if layout_fix else None
+            if "fix" in supported:
+                layout_kwargs["fix"] = layout_fix
+            if "finished_audit" in supported:
+                layout_kwargs["finished_audit"] = export_settings.get("finished_note_audit", True)
+            if highlight and audit_emphasis and "extra_audit" in supported:
+                layout_kwargs["extra_audit"] = emphasis_audit_fn
+            lrep = run_layout_team(staging, **layout_kwargs)
             manifest["layout"] = dict(lrep.get("totals") or {})
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - layout polish must never lose the export
@@ -1352,6 +1434,45 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     missing = expected - present
     manifest["text_guard"] = {"restored_notes": restored, "missing_words": sum(missing.values()),
                               "missing_examples": sorted(missing)[:20]}
+    output_checks = None
+    if export_settings.get("output_checks", True):
+        trans_settings = settings_data.get("translation") or {}
+        output_checks = _audit_output_blocks(
+            chunks, notes, job["target_language"] or "id",
+            trans_settings.get("source_language", "auto") or "auto",
+        )
+        manifest["output_checks"] = output_checks
+    asset_recheck = None
+    if export_settings.get("crop_recheck", True) and assets:
+        from .layout_team import audit_export_assets
+        asset_recheck = audit_export_assets(staging, manifest.get("asset_inventory") or [])
+        manifest["asset_recheck"] = asset_recheck
+        report_lines = ["# Exported asset recheck", "",
+                        f"- Assets checked: {asset_recheck['checked_assets']}",
+                        f"- Findings: {asset_recheck['unresolved']}", ""]
+        for finding in asset_recheck["findings"]:
+            report_lines.append(f"- {finding['rule_id']}: {finding.get('asset') or finding.get('asset_id')}: "
+                                f"{finding['detail']}")
+        if not asset_recheck["findings"]:
+            report_lines.append("No missing, unplaced, or stale recut assets found.")
+        atomic_write_text(staging / "00 - Asset audit.md", "\n".join(report_lines) + "\n")
+    asset_gaps = sum(1 for f in (asset_recheck or {}).get("findings", [])
+                     if f["rule_id"] in ("ASSET001", "ASSET002"))
+    gate_findings = (output_checks or {}).get("unresolved", 0) + sum(missing.values()) + asset_gaps
+    if gate_findings:
+        status = "unverified"
+        manifest["status"] = status
+        index_path = staging / "00 - Index.md"
+        if index_path.exists():
+            index_text = index_path.read_text(encoding="utf-8")
+            index_text = index_text.replace("Status: **reviewed**", "Status: **unverified**")
+            if "Completion gate: unresolved exported text checks" not in index_text:
+                index_text += "\n> [!warning] Completion gate: unresolved exported text checks. "
+                index_text += "Compare the audit report with the source before treating this as complete.\n"
+            atomic_write_text(index_path, index_text)
+        manifest["completion_gate"] = {"passed": False, "unresolved": gate_findings}
+    else:
+        manifest["completion_gate"] = {"passed": complete, "unresolved": 0}
     manifest["generated_hashes"] = {
         p.relative_to(staging).as_posix(): sha256_file(p)
         for p in staging.rglob("*") if p.is_file() and p.name != "manifest.json"
