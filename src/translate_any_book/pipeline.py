@@ -179,6 +179,7 @@ class Engine:
         routes = [self.cfg["roles"][role]["route"]] + list(self.cfg["roles"][role].get("fallbacks") or [])
         routes = [r for r in routes if r]
         retry_limit = int(self.cfg["orchestration"]["retry_limit"])
+        retry_window = int(self.cfg["orchestration"].get("retry_window_seconds") or 0)
         timeout = int(self.cfg["orchestration"]["timeout_seconds"])
         last = None
         cloud_ok = (self.cfg.get("privacy") or {}).get("cloud_document_transfer") is True
@@ -189,7 +190,11 @@ class Engine:
                 self.db.event(job_id, "route_skipped_privacy", role=role, provider=pid)
                 last = ProviderError("unavailable", f"{pid} is online and privacy.cloud_document_transfer is false")
                 continue
-            for attempt in range(1, retry_limit + 2):
+            route_started = time.monotonic() if retry_window else None
+            retry_waited = 0.0
+            attempt = 0
+            while True:
+                attempt += 1
                 with self._gate_lock:   # check the budget and register the call as one step (parallel workers)
                     self._budget_gate(job_id)
                     tid = self.db.start_task(job_id, chunk_id, role, pid, model, attempt, revision,
@@ -209,12 +214,40 @@ class Engine:
                     last = e
                     if e.kind in ("auth", "quota", "unavailable"):
                         break                     # this route is unusable now: try the next approved fallback
-                    if not e.retryable or attempt > retry_limit:
+                    if not e.retryable:
                         break
-                    time.sleep(min(60, 2 ** attempt) * (0.5 + random.random()) if not os.environ.get("TAB_FAST_RETRY") else 0)
+                    persistent_network = retry_window and e.kind in ("network", "timeout", "rate_limit")
+                    if persistent_network:
+                        remaining = retry_window - max(time.monotonic() - route_started, retry_waited)
+                        if remaining <= 0:
+                            break
+                        waits = (5, 20, 60, 120)
+                        wait = waits[min(attempt - 1, len(waits) - 1)] if attempt <= len(waits) else 300
+                        wait = min(wait, remaining)
+                        self._wait_retry(job_id, wait)
+                        retry_waited += wait
+                        if retry_waited >= retry_window:
+                            break
+                    elif attempt > retry_limit:
+                        break
+                    else:
+                        pause = min(60, 2 ** attempt) * (0.5 + random.random())
+                        if not os.environ.get("TAB_FAST_RETRY"):
+                            self._wait_retry(job_id, pause)
         if last and last.kind in ("auth", "quota", "unavailable"):
             raise Paused(f"{role}: {last}")
         raise last or ProviderError("other", f"no route for role {role}")
+
+    def _wait_retry(self, job_id: str, seconds: float) -> None:
+        """Wait in heartbeat-sized pieces so long network backoff remains pausable and leased."""
+        fast = bool(os.environ.get("TAB_FAST_RETRY"))
+        remaining = 0 if fast else max(0.0, seconds)
+        while remaining > 0:
+            self._budget_gate(job_id)
+            interval = min(1.0, remaining)
+            time.sleep(interval)
+            remaining -= interval
+        self._budget_gate(job_id)
 
     def _budget_gate(self, job_id):
         if self._stop.is_set():
@@ -883,6 +916,12 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                              "unresolved": len([f for f in ledger.findings(job_id) if f["status"] in ("open", "human")])},
                 "created": time.time()}
     manifest["assets"] = len(assets)
+    if assets:
+        manifest["asset_manifest"] = [
+            {key: asset.get(key) for key in
+             ("id", "chapter", "file", "kind", "anchor_block_id", "caption_block_id", "page", "cell")}
+            for asset in assets
+        ]
     if table_reports or table_review_reports:
         manifest["table_repairs"] = table_reports
         manifest["table_reviews"] = table_review_reports

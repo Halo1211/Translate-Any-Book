@@ -33,6 +33,11 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `schema_version` | The version of this settings file's layout. TAB updates it for you; you never need to change it. | `1` | `1` |
 | `interface_language` | The language TAB uses for its own messages and menus (not the language of your book). | `en` | `id` |
 | `workspace` | The folder where TAB keeps its progress, its records and your translated books. Relative to the settings file. | `./workspace` | `./workspace` |
+| `corpus.enabled` | Allow the corpus-run command to process a folder of books. Off by default because this can start many translation jobs. | `false` | `true` |
+| `corpus.max_workers` | Maximum number of books translated at the same time by a corpus run. Each book still follows its own profile and job lease. | `1` | `2` |
+| `corpus.reference_patterns` | Regular expressions matched against each book's path relative to the corpus folder. Matches are skipped and reported, for example reference-only scans. | `[]` | `['(?i)references?/', 'bibliography']` |
+| `corpus.auto_merge` | After all books in a subfolder finish their audit and export, automatically merge that group. A group is never merged if one of its books failed. | `true` | `false` |
+| `merge.semantic_enabled` | Use the configured first reviewer to group different chapter titles by topic and add a cautious synthesis to `tab merge` output. Complete source sections remain in the output; if the local/privacy-approved AI is unavailable, TAB uses deterministic merging. | `false` | `true` |
 
 ## Translation
 
@@ -88,6 +93,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `orchestration.max_workers` | How many parts of the book are worked on at the same time. More is faster but uses quota faster. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `orchestration.timeout_seconds` | How long TAB waits for one AI answer before trying again. | `600` | `900` |
 | `orchestration.retry_limit` | How many times TAB retries after a temporary problem such as a dropped connection. | `2` | `3` |
+| `orchestration.retry_window_seconds` | Optional long retry window for temporary network failures. TAB keeps waiting and retrying for at most this many seconds (up to 3 hours), while renewing the job lock and checking pause requests. Authentication and quota errors are not retried. Zero keeps the normal retry limit. | `0` | `10800` |
 | `orchestration.max_repair_iterations` | How many fix-and-recheck rounds a part gets. If problems remain after that, TAB stops and asks you instead of pretending it is fine. | `2` | `3` |
 | `orchestration.lease_seconds` | Safety lock that stops two TAB windows from working on the same book at once. You rarely need to change it. | `900` | `900` |
 

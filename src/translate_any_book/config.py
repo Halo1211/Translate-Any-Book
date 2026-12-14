@@ -52,7 +52,9 @@ DEFAULTS: dict = {
     "providers": {},                   # id -> {kind, enabled, ...}
     "roles": {r: {"route": None, "fallbacks": []} for r in AI_ROLES},
     "orchestration": {"max_workers": None, "timeout_seconds": 600, "retry_limit": 2,
-                      "max_repair_iterations": 2, "lease_seconds": 900},
+                      "max_repair_iterations": 2, "lease_seconds": 900, "retry_window_seconds": 0},
+    "corpus": {"enabled": False, "max_workers": 1, "reference_patterns": [], "auto_merge": True},
+    "merge": {"semantic_enabled": False},
     "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all"},
     "budget": {"max_ai_calls_per_book": None, "max_usd_per_book": None, "confirm_before_start": True},
     "privacy": {"cloud_document_transfer": False, "telemetry": False},
@@ -161,6 +163,30 @@ def _type_problems(d: dict) -> list[str]:
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
             errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
+    retry_window = sec("orchestration").get("retry_window_seconds", 0)
+    if not isinstance(retry_window, int) or isinstance(retry_window, bool) or not 0 <= retry_window <= 10800:
+        errs.append("orchestration.retry_window_seconds must be a whole number from 0 to 10800")
+    corpus = sec("corpus")
+    for key in ("enabled", "auto_merge"):
+        v = corpus.get(key)
+        if v is not None and not isinstance(v, bool):
+            errs.append(f"corpus.{key} must be true or false")
+    workers = corpus.get("max_workers")
+    if workers is not None and (not isinstance(workers, int) or isinstance(workers, bool) or not 1 <= workers <= 8):
+        errs.append("corpus.max_workers must be a whole number from 1 to 8")
+    patterns = corpus.get("reference_patterns")
+    if patterns is not None and (not isinstance(patterns, list) or any(not isinstance(p, str) for p in patterns)):
+        errs.append("corpus.reference_patterns must be a list of regular-expression strings")
+    elif patterns:
+        import re
+        for pattern in patterns:
+            try:
+                re.compile(pattern, re.I)
+            except re.error as exc:
+                errs.append(f"corpus.reference_patterns has invalid expression {pattern!r}: {exc}")
+    semantic = sec("merge").get("semantic_enabled")
+    if semantic is not None and not isinstance(semantic, bool):
+        errs.append("merge.semantic_enabled must be true or false")
     for key in ("repair_tables", "review_tables_with_ai"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):

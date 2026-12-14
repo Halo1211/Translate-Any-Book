@@ -15,6 +15,8 @@ EXIT_OK, EXIT_ERR, EXIT_CONFIG, EXIT_PAUSED, EXIT_GATE = 0, 1, 2, 3, 4
 
 
 def out(args, obj, human: str | None = None):
+    if getattr(args, "quiet", False):
+        return None
     if getattr(args, "json", False):
         print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
     else:
@@ -637,8 +639,10 @@ def cmd_start(args):
     if job["state"] in ("cancelled",):
         print("This job was cancelled.", file=sys.stderr)
         return EXIT_ERR
-    eng = Engine(s, db, log=lambda m: print(m, file=sys.stderr))
-    print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
+    quiet = getattr(args, "quiet", False)
+    eng = Engine(s, db, log=(lambda m: None) if quiet else (lambda m: print(m, file=sys.stderr)))
+    if not quiet:
+        print(f"Job {job_id}: working... (watch progress in another window with `tab dashboard`)", file=sys.stderr)
     res = eng.run(job_id, limit=args.limit)
     out(args, {"job": job_id, **res}, _status_text(db, job_id))
     st = db.job(job_id)["state"]
@@ -661,7 +665,8 @@ def cmd_start(args):
             summary=ex.get("summary", False),
             summary_ai=_role_enricher(s, "reviewer_1") if ex.get("summary") else None,
         )
-        print(f"Exported to {r['path']}")
+        if not quiet:
+            print(f"Exported to {r['path']}")
     # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
     # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
     finished = st == "translated" or (st == "partial" and res.get("limit_reached")
@@ -988,14 +993,71 @@ def cmd_merge(args):
     s = _settings(args)
     db = _ledger(s)
     jids = [_resolve_job(db, j) for j in args.jobs]
+    if s.data.get("merge", {}).get("semantic_enabled"):
+        from .merge import semantic_merge_books
+        bundle = _role_ai(s, "reviewer_1")
+        assets_by_job = {}
+        for job_id in jids:
+            exported = [event for event in db.events(job_id, limit=100000) if event["type"] == "exported"]
+            if not exported:
+                continue
+            export_path = Path(exported[-1]["data"].get("path") or "")
+            try:
+                manifest = json.loads((export_path / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if manifest.get("asset_manifest"):
+                assets_by_job[job_id] = {
+                    "assets": manifest["asset_manifest"], "asset_dir": str(export_path / "assets"),
+                }
+        book = semantic_merge_books(
+            jids, db, args.title, provider=bundle,
+            cache_dir=s.workspace / "cache" / "semantic-merge",
+            assets_by_job=assets_by_job,
+        )
+    else:
+        book = merge_books(jids, db, args.title)
     from .pipeline import drop_duplicate_title_headings
-    book = merge_books(jids, db, args.title)
     drop_duplicate_title_headings(book["chapters"])
     fmts = [f.strip() for f in args.format.split(",") if f.strip()]
     paths = exporters.export(book, Path(args.out) if args.out else s.workspace / "output" / "merged",
-                             fmts, split=args.split)
-    out(args, {"written": [str(p) for p in paths]}, f"Merged {len(jids)} book(s) into {len(paths)} file(s).")
+                              fmts, split=args.split)
+    report = book.get("merge_report")
+    human = f"Merged {len(jids)} book(s) into {len(paths)} file(s)."
+    if report:
+        human += (f" Semantic merge: {report['assigned_sections']}/{report['source_sections']} source sections "
+                  f"retained, {report['syntheses_accepted']} synthesis note(s) accepted.")
+        if report.get("fallback"):
+            human += f" Fallback: {report['fallback']}."
+    out(args, {"written": [str(p) for p in paths], "merge_report": report}, human)
     return EXIT_OK
+
+
+def cmd_corpus_run(args):
+    from .corpus import run
+
+    s = _settings(args)
+    problems = config.validate(s)
+    if problems:
+        print("Cannot run corpus - fix these settings first:\n" + "\n".join(f"  - {p}" for p in problems),
+              file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        result = run(Path(args.folder), s, str(s.path) if s.path else None, redo=args.redo)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_CONFIG
+    out(args, result, (
+        f"Corpus: {result['discovered']} book(s), {len(result['skipped'])} reference-only exclusion(s), "
+        f"{result['failed']} failure(s), {len(result['merges'])} group merge(s)."
+    ))
+    if not args.json:
+        for item in result["skipped"]:
+            print(f"Skipped reference-only book: {item['path']} ({', '.join(item['patterns'])})")
+        for item in result["books"]:
+            if item["status"] != "complete":
+                print(f"Failed {item['path']} at {item.get('stage', 'unknown stage')}.")
+    return EXIT_GATE if result["failed"] or any(m["status"] != "complete" for m in result["merges"]) else EXIT_OK
 
 
 def cmd_dashboard(args):
@@ -1088,6 +1150,10 @@ def build_parser():
     sp.add_argument("--split", choices=["book", "chapter"], default="book")
     sp.add_argument("--out")
     sp.set_defaults(fn=cmd_merge)
+    sp = sub.add_parser("corpus-run", help="translate, audit, export and optionally merge books in a folder")
+    sp.add_argument("folder", help="folder containing supported book files and optional subfolders")
+    sp.add_argument("--redo", action="store_true", help="create fresh jobs instead of resuming existing jobs")
+    sp.set_defaults(fn=cmd_corpus_run)
     sp = sub.add_parser("approve", help="accept a blocked chunk after checking it yourself")
     sp.add_argument("job")
     sp.add_argument("chunk")

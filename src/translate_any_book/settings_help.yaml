@@ -273,6 +273,11 @@
   id: "Berapa kali TAB mencoba ulang setelah masalah sementara, misalnya koneksi terputus."
   example: "3"
   default: "2"
+"orchestration.retry_window_seconds":
+  en: "Optional long retry window for temporary network failures. TAB keeps waiting and retrying for at most this many seconds (up to 3 hours), while renewing the job lock and checking pause requests. Authentication and quota errors are not retried. Zero keeps the normal retry limit."
+  id: "Jendela percobaan ulang panjang yang opsional untuk gangguan jaringan sementara. TAB terus menunggu dan mencoba ulang paling lama selama jumlah detik ini (hingga 3 jam), sambil memperbarui kunci kerja dan memeriksa permintaan jeda. Kesalahan autentikasi dan kuota tidak dicoba ulang. Nilai nol memakai batas percobaan biasa."
+  example: "10800"
+  default: "0"
 "orchestration.max_repair_iterations":
   en: "How many fix-and-recheck rounds a part gets. If problems remain after that, TAB stops and asks you instead of pretending it is fine."
   id: "Berapa putaran perbaiki-lalu-periksa ulang untuk satu bagian. Jika masih bermasalah setelahnya, TAB berhenti dan bertanya kepada Anda, bukan pura-pura beres."
@@ -283,6 +288,32 @@
   id: "Kunci pengaman agar dua jendela TAB tidak mengerjakan buku yang sama bersamaan. Jarang perlu diubah."
   example: "900"
   default: "900"
+
+"corpus.enabled":
+  en: "Allow the corpus-run command to process a folder of books. Off by default because this can start many translation jobs."
+  id: "Izinkan perintah corpus-run memproses folder berisi banyak buku. Bawaan mati karena perintah ini dapat memulai banyak pekerjaan terjemahan."
+  example: "true"
+  default: "false"
+"corpus.max_workers":
+  en: "Maximum number of books translated at the same time by a corpus run. Each book still follows its own profile and job lease."
+  id: "Jumlah maksimum buku yang diterjemahkan bersamaan dalam proses korpus. Setiap buku tetap mengikuti profil dan kunci kerjanya sendiri."
+  example: "2"
+  default: "1"
+"corpus.reference_patterns":
+  en: "Regular expressions matched against each book's path relative to the corpus folder. Matches are skipped and reported, for example reference-only scans."
+  id: "Ekspresi reguler yang dicocokkan dengan lokasi buku relatif terhadap folder korpus. Buku yang cocok dilewati dan dilaporkan, misalnya hasil pindai yang hanya berisi referensi."
+  example: "['(?i)references?/', 'bibliography']"
+  default: "[]"
+"corpus.auto_merge":
+  en: "After all books in a subfolder finish their audit and export, automatically merge that group. A group is never merged if one of its books failed."
+  id: "Setelah semua buku dalam subfolder lulus audit dan ekspor, gabungkan grup tersebut secara otomatis. Grup tidak pernah digabung jika ada satu buku yang gagal."
+  example: "false"
+  default: "true"
+"merge.semantic_enabled":
+  en: "Use the configured first reviewer to group different chapter titles by topic and add a cautious synthesis to `tab merge` output. Complete source sections remain in the output; if the local/privacy-approved AI is unavailable, TAB uses deterministic merging."
+  id: "Gunakan pemeriksa pertama yang dikonfigurasi untuk mengelompokkan judul bab berbeda berdasarkan topik dan menambahkan sintesis hati-hati ke hasil `tab merge`. Semua bagian sumber tetap disertakan; jika AI lokal/yang disetujui privasi tidak tersedia, TAB memakai penggabungan deterministik."
+  example: "true"
+  default: "false"
 
 "quality.reviewers":
   en: "How many independent reviewers check every part: 1 or 2. Empty = taken from the profile."
