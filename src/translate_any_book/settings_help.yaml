@@ -149,6 +149,41 @@
   id: "Setelah ekspor, perlihatkan beberapa contoh bagian catatan, digambar seperti yang dilihat pembaca, ke AI pemeriksa gambar (roles.vision) dan catat kerusakan tampilan yang terlihat di '00 - Visual check.md'. Memakai beberapa panggilan AI vision per buku; bawaan mati."
   example: "true"
   default: "false"
+"export.audit_book_gate":
+  en: "Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success."
+  id: "Jalankan audit kelengkapan seluruh buku setelah ekspor: cakupan, pemeriksaan catatan dan aset, serta temuan audit tersimpan. Kekurangan yang belum selesai membuat perintah gagal, bukan mengaku berhasil."
+  example: "false"
+  default: "true"
+"export.image_gap_review":
+  en: "Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence."
+  id: "Gunakan geometri halaman PDF untuk menandai kalimat sumber yang hilang tetapi tampak berada di dalam gambar atau tabel. Temuan tetap belum selesai sampai gambar ekspor atau pemeriksaan manusia memberi bukti."
+  example: "false"
+  default: "true"
+"export.output_checks":
+  en: "Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations."
+  id: "Periksa setiap blok terjemahan terhadap catatan yang benar-benar diekspor, termasuk teks yang masih dalam bahasa sumber dan terjemahan yang mencurigakan terlalu pendek."
+  example: "false"
+  default: "true"
+"export.finished_note_audit":
+  en: "Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies."
+  id: "Jalankan pemeriksaan deterministik pada catatan akhir untuk konten kosong, markup tersembunyi, header berulang, rangkaian judul/gambar panjang, tautan rusak, keterangan tanpa gambar, kurung tidak berpasangan, dan salinan potongan usang."
+  example: "false"
+  default: "true"
+"export.crop_recheck":
+  en: "After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed."
+  id: "Setelah perbaikan tata letak, periksa kembali embed catatan dan file aset yang sebenarnya. Potongan yang mencurigakan atau tidak terpasang tetap disimpan dan dilaporkan, tidak dihapus diam-diam."
+  example: "false"
+  default: "true"
+"export.note_second_opinion":
+  en: "Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes."
+  id: "Izinkan perintah pemeriksaan catatan akhir meminta pendapat kedua pada sampel kepada pemeriksa yang dikonfigurasi. Pengaturan privasi tetap mengatur rute online."
+  example: "true"
+  default: "false"
+"export.note_check_sample":
+  en: "Maximum number of finished chapter notes sampled by `tab check-notes`."
+  id: "Jumlah maksimum catatan bab akhir yang diperiksa sebagai sampel oleh `tab check-notes`."
+  example: "12"
+  default: "8"
 
 "extraction.repair_text":
   en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
@@ -158,6 +193,11 @@
 "extraction.repair_tables":
   en: "Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported."
   id: "Susun ulang kolom tabel PDF yang mencurigakan dari kata dan posisinya di halaman. Susunan baru hanya dipakai jika semua kata asli tetap ada; perbaikan yang ditolak akan dilaporkan."
+  example: "false"
+  default: "true"
+"extraction.split_ratio_gate":
+  en: "Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk."
+  id: "Hentikan sebelum terjemahan jika paragraf PDF masih tampak terpotong atau salah urut. Periksa halamannya dan gunakan opsi lanjut khusus hanya jika Anda menerima risikonya."
   example: "false"
   default: "true"
 "extraction.review_tables_with_ai":
@@ -293,6 +333,11 @@
   en: "If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished."
   id: "Jika masalah serius tidak bisa diperbaiki, tahan bagian itu untuk Anda putuskan, alih-alih mengekspornya sebagai selesai."
   example: "true"
+  default: "true"
+"quality.book_repair_pass":
+  en: "When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked."
+  id: "Jika `tab retry <job>` tidak memilih chunk, jalankan putaran kedua yang dibatasi pada semua blok dengan temuan belum selesai. Hanya blok terdampak yang diperbaiki; keputusan yang memerlukan manusia tetap tertahan."
+  example: "false"
   default: "true"
 
 "quality.review_mode":

@@ -51,6 +51,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 |---|---|---|---|
 | `quality.reviewers` | How many independent reviewers check every part: 1 or 2. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
+| `quality.book_repair_pass` | When `tab retry <job>` has no chunk selected, run a second bounded pass across every block with unresolved findings. Only affected blocks are sent for repair; human-owned decisions stay blocked. | `true` | `false` |
 | `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
 
 ## Who does which job
@@ -121,6 +122,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `extraction.ocr.dpi` | Sharpness used when turning a page into a picture for OCR. Higher reads small print better but is slower. | `200` | `300` |
 | `extraction.repair_text` | Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped. | `true` | `false` |
 | `extraction.repair_tables` | Rebuild suspect PDF table columns from the words and positions on the page. A proposed grid is used only when every original word is still present; rejected repairs are reported. | `true` | `false` |
+| `extraction.split_ratio_gate` | Stop before translation when PDF paragraphs still look split in the wrong order. Inspect the pages and use the explicit start override only if you accept the risk. | `true` | `false` |
 | `extraction.review_tables_with_ai` | Let the optional vision role inspect a PDF table that still looks suspicious after local repair. It runs only when a permitted vision route is available; accepted reviews are cached and reported in the export. | `true` | `false` |
 
 ## Results (export)
@@ -136,6 +138,13 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | `export.highlight` | Highlight doses, frequencies and other number-with-unit values, and make warning words bold, so the important parts stand out when reading. | `true` | `false` |
 | `export.summary` | Ask the configured reviewer to summarize each long section during export. Summaries are included only when their numbers and units appear in that section. | `false` | `true` |
 | `export.visual_check` | After export, show a few sample sections of the notes, drawn as a reader would see them, to the picture-checking AI (roles.vision) and list any visible layout damage in '00 - Visual check.md'. Costs a few vision AI calls per book; off by default. | `false` | `true` |
+| `export.audit_book_gate` | Run the whole-book completion audit after export: coverage, note and asset checks, and saved audit findings. Unresolved omissions make the command fail rather than claim success. | `true` | `false` |
+| `export.image_gap_review` | Use PDF page geometry to flag missing source sentences that appear inside a picture or table. These remain unresolved until the exported image or a human check provides evidence. | `true` | `false` |
+| `export.output_checks` | Check each translated block against its actual exported note, including unchanged source-language text and suspiciously short translations. | `true` | `false` |
+| `export.finished_note_audit` | Run deterministic checks on finished notes for empty content, hidden markup, repeated headers, long heading/image runs, broken links, orphan captions, unbalanced parentheses and stale crop copies. | `true` | `false` |
+| `export.crop_recheck` | After layout fixes, inspect the actual note embeds and asset files again. Suspicious or unplaced crops are kept and reported, never silently removed. | `true` | `false` |
+| `export.note_second_opinion` | Allow the finished-note review command to ask the configured reviewer for a sampled second opinion. The normal privacy setting still controls online routes. | `false` | `true` |
+| `export.note_check_sample` | Maximum number of finished chapter notes sampled by `tab check-notes`. | `8` | `12` |
 
 ## Start-up logo
 

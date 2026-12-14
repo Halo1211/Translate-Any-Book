@@ -249,7 +249,58 @@ def _source_pages(doc):
 # coverage: every sentence of the ORIGINAL source must be in the export
 # --------------------------------------------------------------------------- #
 
-def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
+def _image_gap_evidence(doc, missing: list[dict]) -> None:
+    """Annotate, but never waive, missing PDF sentences whose source geometry overlaps a picture/drawing."""
+    if (getattr(doc, "format", "") or Path(doc.source_path).suffix.lstrip(".")).lower() != "pdf" or not missing:
+        return
+    try:
+        pdf = pymupdf.open(str(doc.source_path))
+    except (OSError, RuntimeError):
+        return
+    try:
+        for item in missing:
+            page_no = item.get("page")
+            if not page_no or not 1 <= int(page_no) <= len(pdf):
+                continue
+            page = pdf[int(page_no) - 1]
+            source_words = _norm_words(item["sentence"])
+            candidates = []
+            for block in page.get_text("blocks"):
+                if len(block) < 5 or not str(block[4]).strip():
+                    continue
+                block_words = _norm_words(str(block[4]))
+                if not source_words or not block_words:
+                    continue
+                score = SequenceMatcher(None, source_words, block_words, autojunk=False).ratio()
+                if score >= 0.62:
+                    candidates.append((score, pymupdf.Rect(block[:4])))
+            if not candidates:
+                continue
+            _score, sentence_rect = max(candidates, key=lambda pair: pair[0])
+            regions = []
+            for index, info in enumerate(page.get_image_info(), 1):
+                rect = pymupdf.Rect(info["bbox"])
+                if rect.intersects(sentence_rect):
+                    regions.append({"asset_ref": f"p{page_no}-image{index}",
+                                    "kind": "image", "bbox": [round(x, 2) for x in rect]})
+            for index, drawing in enumerate(page.get_drawings(), 1):
+                rect = pymupdf.Rect(drawing["rect"])
+                if rect.get_area() > 25 and rect.intersects(sentence_rect):
+                    regions.append({"asset_ref": f"p{page_no}-drawing{index}",
+                                    "kind": "drawing_or_table", "bbox": [round(x, 2) for x in rect]})
+            if regions:
+                item["image_gap"] = {
+                    "classification": "possible_text_inside_figure_or_table",
+                    "sentence_bbox": [round(x, 2) for x in sentence_rect],
+                    "regions": regions[:5],
+                    "resolved": False,
+                    "note": "Still unresolved: confirm the matching exported asset or record a human-checked exception.",
+                }
+    finally:
+        pdf.close()
+
+
+def coverage_report(ledger, job_id, doc, limit: int = 40, *, image_gap_review: bool = True) -> dict:
     """Prove completeness in two steps that never compare different languages.
 
     1. Extraction: every sentence of the ORIGINAL file (PDF page text / EPUB xhtml) is found among the
@@ -304,6 +355,8 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
             if _numbers(b.get("text", "")) != _numbers(t):
                 number_mismatch.append({"block_id": b["id"], "page": b.get("page"), "chunk": c["id"]})
 
+    if image_gap_review:
+        _image_gap_evidence(doc, missing)
     return {
         "source_problem": source_problem,
         "source_has_text": source_has_text,
@@ -313,6 +366,7 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
         "extraction_coverage_percent": round(100 * found / total, 2) if total else None,   # None = not measured
         "missing_from_extraction": len(missing),
         "missing": missing[:limit],
+        "image_gap_candidates": sum(bool(item.get("image_gap")) for item in missing),
         "blocks_total": blocks_total,
         "blocks_translated": translated,
         "translation_coverage_percent": round(100 * translated / max(blocks_total, 1), 2),

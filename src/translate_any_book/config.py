@@ -45,15 +45,19 @@ DEFAULTS: dict = {
     },
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
                    "repair_pdf_reading_order": True, "repair_text": True,
-                   "repair_tables": True, "review_tables_with_ai": True,
+                   "repair_tables": True, "review_tables_with_ai": True, "split_ratio_gate": True,
                    "ocr": {"enabled": False, "endpoint": "http://127.0.0.1:11434", "model": None, "dpi": 200}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
-               "layout_fix": True, "highlight": True, "summary": False, "visual_check": False, "render_colspan": True},
+               "layout_fix": True, "highlight": True, "summary": False, "visual_check": False, "render_colspan": True,
+               "audit_book_gate": True, "image_gap_review": True, "output_checks": True,
+               "finished_note_audit": True, "crop_recheck": True, "note_second_opinion": False,
+               "note_check_sample": 8},
     "providers": {},                   # id -> {kind, enabled, ...}
     "roles": {r: {"route": None, "fallbacks": []} for r in AI_ROLES},
     "orchestration": {"max_workers": None, "timeout_seconds": 600, "retry_limit": 2,
                       "max_repair_iterations": 2, "lease_seconds": 900},
-    "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all"},
+    "quality": {"reviewers": None, "block_on_unresolved": True, "review_mode": "all",
+                "book_repair_pass": True},
     "budget": {"max_ai_calls_per_book": None, "max_usd_per_book": None, "confirm_before_start": True},
     "privacy": {"cloud_document_transfer": False, "telemetry": False},
 }
@@ -157,18 +161,26 @@ def _type_problems(d: dict) -> list[str]:
     v = sec("quality").get("reviewers")
     if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v not in (1, 2)):
         errs.append(f"quality.reviewers must be 1 or 2, or null to use the profile (got {v!r})")
+    v = sec("quality").get("book_repair_pass")
+    if v is not None and not isinstance(v, bool):
+        errs.append("quality.book_repair_pass must be true or false")
     for key, low in (("timeout_seconds", 10), ("lease_seconds", 60), ("max_repair_iterations", 0)):
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
             errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
-    for key in ("repair_tables", "review_tables_with_ai"):
+    for key in ("repair_tables", "review_tables_with_ai", "split_ratio_gate"):
         v = sec("extraction").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"extraction.{key} must be true or false (got {v!r})")
-    for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "visual_check", "render_colspan"):
+    for key in ("bilingual", "figures", "layout_fix", "highlight", "summary", "visual_check", "render_colspan",
+                "audit_book_gate", "image_gap_review", "output_checks", "finished_note_audit", "crop_recheck",
+                "note_second_opinion"):
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"export.{key} must be true or false (got {v!r})")
+    v = sec("export").get("note_check_sample")
+    if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
+        errs.append("export.note_check_sample must be a whole number of at least 1")
     return errs
 
 
