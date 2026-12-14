@@ -74,4 +74,4 @@ Copy a prompt below into the AI assistant you use. Keep your book private unless
 
 ## License
 
-License: not chosen yet
+MIT — see [LICENSE](LICENSE).

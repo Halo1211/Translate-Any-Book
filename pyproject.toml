@@ -8,7 +8,8 @@ version = "0.1.0a1"
 description = "Translate whole books with the AI tools you already have (Claude Code, Codex, OpenCode, Hermes, Ollama, any OpenAI-compatible API) with independent review and audit trail."
 readme = "README.md"
 requires-python = ">=3.10"
-license-files = []
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["PyYAML>=6.0", "PyMuPDF>=1.24", "EbookLib>=0.18", "beautifulsoup4>=4.12"]
 classifiers = ["Development Status :: 3 - Alpha", "Environment :: Console", "Topic :: Text Processing :: Linguistic"]
 

@@ -21,5 +21,6 @@
 - 2026-12-14: Target public repo = https://github.com/Halo1211/Translate-Any-Book (public, empty, no license). Added as local remote only; NO push until the user explicitly approves after the final report. LICENSE choice still pending (user decision).
 - 2026-12-14: Output formats selectable by the user: obsidian, markdown, docx, pdf, epub, html, txt; split per chapter or whole book; bilingual option (user request).
 - 2026-12-14: S-1 (Codex gpt-6-luna) shipped 40/40 template filler help texts to satisfy its coverage test; lead rewrote settings_help.yaml (EN+ID) by hand and added a regression test against filler.
-- 2026-12-14: User owns the original predecessor book PDF and uses an EPUB copy for convenience. TAB has NO piracy detection and none will be added (user request). Real book test output stays in private/, never committed/pushed; no book passages quoted in chat or docs.
+- 2026-12-14: TAB has NO piracy or DRM-origin detection, by design: users translate books they own, in whatever file format is convenient. Outputs of real books stay in private/ and are never committed.
 - 2026-12-14: "Catatan IPD" multi-source note mode is NOT ported to TAB (user decision).
+- 2026-12-14: License chosen by the user: MIT (copyright holder Halo1211).
