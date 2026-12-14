@@ -148,6 +148,13 @@ says *not found*, close the window, sign in to the tool again (step 1) and open 
 
 ## Step 5 — Choose your AI and language
 
+If setup opened at the end of installation, you can finish it there. To open the same short setup later, run
+`tab setup --easy`. Choose your language and an installed AI tool from the numbered list. TAB shows its
+suggested model and uses a separate request to check the translation. If your tool runs online, TAB asks
+permission before saving that choice. Read the summary and press Enter to save it.
+
+For separate models for each job or a saved usage limit, use the full setup below.
+
 Type:
 
 ```

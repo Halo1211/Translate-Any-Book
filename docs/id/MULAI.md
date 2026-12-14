@@ -61,6 +61,10 @@ Ketik `tab doctor` untuk memeriksa komputer: alat AI yang Anda pasang harus bert
 
 ## Langkah 4 — Pilih AI dan bahasa
 
+Installer menawarkan setup singkat. Jika tadi dilewati, ketik `tab setup --easy` di jendela TAB. Pilih bahasa
+dan nomor alat AI yang sudah dipasang. TAB menampilkan saran model dan meminta izin jika alat itu bekerja
+online. Baca ringkasannya, lalu tekan Enter untuk menyimpan. Gunakan `tab setup` untuk pilihan lebih lengkap.
+
 Untuk mulai, pilih dua model. Penerjemah menulis hasilnya dan reviewer memeriksa makna, angka, serta bagian yang
 terlewat. Jalankan `tab models` untuk melihat nama model yang tersedia. Jika buku banyak gambar, tambahkan
 pemeriksa crop. Jika susunan catatannya rumit, tambahkan editor layout.

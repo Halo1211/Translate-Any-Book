@@ -592,6 +592,34 @@ def test_interactive_accepts_target_and_profile_flags_as_the_default(tab, tmp_pa
 
 
 # ============================================================================== wizard: quick setup
+def test_easy_setup_defaults_to_local_and_shows_how_to_start(tab, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    fake_hardware_and_tools(monkeypatch, tab, found=("claude_code", "ollama"),
+                            models={"ollama": ["llama3.1:8b"]})
+    monkeypatch.setattr(tab.wizard, "_stdin_is_tty", lambda: True)
+    prompts = feed(monkeypatch, ["Japanese", "", ""])
+
+    assert tab.wizard.run_wizard(ns(easy=True)) == 0
+    assert len(prompts) == 3
+    data = saved(tmp_path)
+    assert data["translation"]["target_language"] == "ja"
+    assert data["privacy"]["cloud_document_transfer"] is False
+    assert data["roles"]["translator"]["route"] == "ollama:llama3.1:8b"
+    assert data["roles"]["reviewer_1"]["route"] == "ollama:llama3.1:8b"
+    output = capsys.readouterr().out
+    assert "tab open books" in output and 'tab auto "My Book.pdf"' in output
+
+
+def test_easy_setup_does_not_save_online_routes_without_consent(tab, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake_hardware_and_tools(monkeypatch, tab, found=("claude_code",))
+    monkeypatch.setattr(tab.wizard, "_stdin_is_tty", lambda: True)
+    feed(monkeypatch, ["", "", "n"])
+
+    assert tab.wizard.run_wizard(ns(easy=True)) == 2
+    assert not (tmp_path / "settings.yaml").exists()
+
+
 def test_quick_interactive_asks_only_the_privacy_question(tab, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     fake_hardware_and_tools(monkeypatch, tab, found=("claude_code", "opencode"), models={"opencode": OPENCODE_MODELS})

@@ -1825,6 +1825,7 @@ def build_parser():
     p.add_argument("--json", action="store_true", help="machine-readable output")
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("setup", help="friendly setup wizard (choose AI tools, models, language)")
+    sp.add_argument("--easy", action="store_true", help="choose a language and one tool with guided defaults")
     sp.add_argument("--quick", action="store_true", help="accept recommended choices")
     sp.add_argument("--non-interactive", action="store_true")
     sp.add_argument("--target")

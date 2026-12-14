@@ -2,6 +2,12 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.2]
+
+- The installer now offers a short setup that asks for a language and one AI tool. It shows the suggested model before saving and asks for consent if the selected tool runs online.
+- Run `tab setup --easy` to open the short setup again. It shows how to place a book, start the automatic workflow, and open the result.
+- Reinstalling TAB keeps your settings and skips the first-run questions.
+
 ## [0.1.1]
 
 - Run `tab auto` to plan, translate, export, and check a book in one command. The existing confirmation and review gates still apply.

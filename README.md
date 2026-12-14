@@ -13,7 +13,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg">
-  <img alt="Release 0.1.1" src="https://img.shields.io/badge/release-0.1.1-blue.svg">
+  <img alt="Release 0.1.2" src="https://img.shields.io/badge/release-0.1.2-blue.svg">
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
 
 ```mermaid
 flowchart TD
-    S["Set up a language and two AI roles"] --> B["Put a copy of the book in the books folder"]
+    S["Run tab setup --easy<br/>Choose a language and an AI tool"] --> B["Put a copy of the book in the books folder"]
     B --> A["Run tab auto"]
     A --> P["Read the plan and confirm"]
     P --> Q{"Scanned pages and local OCR enabled?"}
@@ -86,7 +86,7 @@ writing style first, use the optional book brief. [Illustrated guide](docs/GETTI
    or Linux, put `./` before each `tab`.
 
 ```text
-tab setup
+tab setup --easy
 tab auto "My Book.pdf"
 tab open
 ```
@@ -136,7 +136,7 @@ decides disagreements. See [MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 
 ## Status
 
-Version **0.1.1** adds the single-command workflow and setup options for scanned books and picture crops. Review important translations with
+Version **0.1.2** adds a shorter first-run setup. Choose a language and one AI tool, then start with `tab auto`. Review important translations with
 the appropriate subject expert.
 
 ## License

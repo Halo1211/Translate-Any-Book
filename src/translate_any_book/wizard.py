@@ -499,6 +499,8 @@ def _computer_lines(hw: dict) -> list[str]:
 
 
 def _run_interactive(args, quick: bool) -> int:
+    easy = bool(_arg(args, "easy"))
+    recommended = quick or easy
     p = _Prompt()
     s = config.load(_arg(args, "settings"))
     d = s.data
@@ -506,7 +508,9 @@ def _run_interactive(args, quick: bool) -> int:
     save_path = _save_path(args)
 
     # 1. welcome
-    if quick:
+    if easy:
+        print("Easy setup. Choose a language and one tool. TAB suggests a model for translating and checking.")
+    elif quick:
         print("Quick setup: TAB takes its recommended answer for every question and asks you only what it must.")
     else:
         print("Welcome to Translate Any Book!")
@@ -565,7 +569,14 @@ def _run_interactive(args, quick: bool) -> int:
             print("Please type a language name or code, for example Indonesian or id.")
 
     # 4. which installed tools to use
-    if quick:
+    if easy and found:
+        local_first = sorted(found, key=lambda pid: not is_local_kind(_provider_entry(pid, d["providers"].get(pid))))
+        choice = p.choose(
+            [_tool_line(pid, _provider_entry(pid, d["providers"].get(pid))) for pid in local_first],
+            "Which AI tool would you like to use?", default=1,
+        )
+        chosen = [local_first[choice - 1]]
+    elif recommended:
         if not found:
             print()
             for line in NO_TOOLS_TEXT:
@@ -602,7 +613,10 @@ def _run_interactive(args, quick: bool) -> int:
     entries = {pid: _provider_entry(pid, d["providers"].get(pid)) for pid in chosen}
     models: dict[str, str] = {}
     for pid in chosen:
-        model = _quick_model(pid, entries[pid]) if quick else _ask_model(p, pid, entries[pid])
+        if easy and pid == "claude_code":
+            model = "sonnet"
+        else:
+            model = _quick_model(pid, entries[pid]) if recommended else _ask_model(p, pid, entries[pid])
         if model is None:
             print(f"{TOOL_LABELS.get(pid, pid)} is skipped for now because it has no model.")
             continue
@@ -615,14 +629,19 @@ def _run_interactive(args, quick: bool) -> int:
         return EXIT_CONFIG
 
     # 5. who does which job
-    routes = _default_roles(chosen) if quick else _ask_roles(p, chosen, models, entries)
+    if easy:
+        routes = {"translator": chosen[0], "reviewer_1": chosen[0]}
+        print(f"Suggested model: {_tool_model_line(chosen[0], entries[chosen[0]], models[chosen[0]])}")
+        print("TAB uses a separate checking request with this tool.")
+    else:
+        routes = _default_roles(chosen) if quick else _ask_roles(p, chosen, models, entries)
 
     # 6. speed setting (profile): a valid --profile flag is the recommended answer
     flag_profile = _arg(args, "profile")
     final_routes = {r: _route(pid, models.get(pid)) if pid else None for r, pid in routes.items()}
     default_profile = flag_profile if flag_profile in config.PROFILES else \
         _fit_profile(suggested, final_routes, {**d["providers"], **entries}, explicit=False)
-    profile = default_profile if quick else _ask_profile(p, default_profile)   # the person's answer is final
+    profile = default_profile if recommended else _ask_profile(p, default_profile)
 
     # 7. privacy: only online tools send book text away
     cloud_ok = False
@@ -630,6 +649,8 @@ def _run_interactive(args, quick: bool) -> int:
     if online:
         for line in _privacy_lines([TOOL_LABELS.get(pid, pid) for pid in online]):
             print(line)
+        if easy:
+            print("Your account's usage limits and charges may apply.")
         cloud_ok = p.yes_no("Allow sending book text to these online AI services?", default=False)
         if not cloud_ok:
             local = [pid for pid in chosen if is_local_kind(entries[pid])]
@@ -647,7 +668,7 @@ def _run_interactive(args, quick: bool) -> int:
 
     # 8. optional budget
     current_budget = d["budget"].get("max_ai_calls_per_book")
-    budget = current_budget if quick else _ask_budget(p, current_budget)
+    budget = current_budget if recommended else _ask_budget(p, current_budget)
 
     # 9. summary + save
     # routes again: declining the privacy question re-asks the roles with local tools only
@@ -798,7 +819,14 @@ def _save_and_report(args, s, save_path: Path, show_rows: bool) -> int:
         print("  Model files must be installed. Run tab doctor to check.")
     else:
         _print_ocr_offer()
-    _print_next_steps()
+    if _arg(args, "easy"):
+        print()
+        print("  1. Type tab open books and put a copy of your book in the folder that opens.")
+        print('  2. Type tab auto "My Book.pdf", using your file name, then read and confirm the plan.')
+        print("  3. When the checks pass, type tab open to see the result.")
+        print("  For more choices, run tab setup. For scanned PDFs, see the OCR setup in docs/INSTALL.md.")
+    else:
+        _print_next_steps()
     return EXIT_OK
 
 
@@ -807,6 +835,9 @@ def run_wizard(args) -> int:
     """`tab setup`. Returns 0 when settings were saved, 2 when they were not (nothing is written then)."""
     _ensure_utf8_console()
     quick = bool(_arg(args, "quick"))
+    if _arg(args, "easy") and (quick or _arg(args, "non_interactive") or not _stdin_is_tty()):
+        print("Use tab setup --easy in an interactive terminal by itself.", file=sys.stderr)
+        return EXIT_CONFIG
     interactive = not _arg(args, "non_interactive") and (not quick or _stdin_is_tty())
     try:
         if interactive:

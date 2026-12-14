@@ -9,7 +9,7 @@ Simple overview: [README](../../README.md#how-it-works). Other diagrams:
 
 ```mermaid
 flowchart TD
-    S1["⚙️ <b>tab setup</b><br/>language · AI roles · privacy · optional OCR and crop detection"]:::local
+    S1["⚙️ <b>tab setup --easy</b> or full setup<br/>language · AI tool · privacy · optional OCR and crop detection"]:::local
     S2{"🔒 Settings valid?<br/>online AI allowed<br/>for every role and fallback?"}:::check
     S3["Fix settings<br/>tab doctor · tab config explain"]:::human
     P1["📖 <b>tab auto</b> or <b>tab plan</b><br/>find the book"]:::io
