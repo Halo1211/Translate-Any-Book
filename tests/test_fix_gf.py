@@ -118,6 +118,8 @@ def test_cli_plan_reports_book_override_and_polish_is_a_real_command(tmp_path, m
             def run(self, model, prompt, timeout):
                 import re
                 payload = json.loads(re.search(r"<<<SOURCE_JSON\n(.*?)\nSOURCE_JSON>>>", prompt, re.S).group(1))
+                if "<task>polish-semantic-review</task>" in prompt:
+                    return json.dumps({"reviews": [{"id": item["id"], "equivalent": True} for item in payload]})
                 return json.dumps({"translations": [
                     {"id": item["id"], "text": item["draft"] + " naturally"} for item in payload
                 ]})
