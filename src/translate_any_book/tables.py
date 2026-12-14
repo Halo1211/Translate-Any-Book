@@ -83,13 +83,21 @@ def _cluster_columns(words: list[tuple], tolerance: float = 14.0) -> list[float]
         if len(centers) >= 2:
             return centers
     groups: list[list[float]] = []
+    sums: list[float] = []
+    counts: list[int] = []
     for x in xs:
-        if not groups or x - sum(groups[-1]) / len(groups[-1]) > tolerance:
+        # Keep each cluster's running sum/count: re-summing the whole cluster for every word was O(n^2)
+        # (finding 39).
+        if not groups or x - sums[-1] / counts[-1] > tolerance:
             groups.append([x])
+            sums.append(x)
+            counts.append(1)
         else:
             groups[-1].append(x)
+            sums[-1] += x
+            counts[-1] += 1
     # Small indentation variations should not turn into extra table columns.
-    return [sum(group) / len(group) for group in groups if len(group) >= 2]
+    return [sums[i] / counts[i] for i in range(len(groups)) if counts[i] >= 2]
 
 
 def _rows_from_words(words: list[tuple], columns: list[float], row_tolerance: float = 3.5) -> list[list[str]]:
@@ -136,13 +144,37 @@ def _report(result: TableRepairResult, rule: str, block: Any, index: int, detail
     result.reports.append({"rule": rule, "block_id": _id(block, index), "page": _page(block), "detail": detail})
 
 
+def _split_row(line: str) -> list[str]:
+    """Split a neutral-model table row on unescaped pipes; ``\\|`` is a literal pipe in a cell."""
+    cells: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in line:
+        if escaped:
+            if ch not in "|\\":
+                buf.append("\\")
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "|":
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if escaped:
+        buf.append("\\")
+    cells.append("".join(buf))
+    return [cell.strip() for cell in cells]
+
+
 def _table_rows(block: Any) -> list[list[str]]:
     meta = getattr(block, "meta", None)
     rows = meta.get("rows") if isinstance(meta, dict) else None
     if rows is not None:
-        return [[str(c or "") for c in row] for row in rows]
+        return [["" if c is None else str(c) for c in row] for row in rows]
     lines = _text(block).splitlines()
-    return [[part.strip() for part in line.split("|")] for line in lines if line.strip()]
+    return [_split_row(line) for line in lines if line.strip()]
 
 
 def _row_width(rows: list[list[str]]) -> int:
@@ -166,10 +198,13 @@ def review_table_with_ai(image_png: bytes, rows: list[list[str]], provider: Call
         proposed = answer.get("rows") if isinstance(answer, dict) else answer
         if not isinstance(proposed, list) or not all(isinstance(row, list) for row in proposed):
             return None
-        candidate = [[str(cell or "") for cell in row] for row in proposed]
+        candidate = [["" if cell is None else str(cell) for cell in row] for row in proposed]
         if any(len(row) != _row_width(rows) for row in candidate):
             return None
         if not _number_guard(_flatten(rows), _flatten(candidate)):
+            return None
+        # A layout repair may not silently delete cell text (finding 37).
+        if not _preserves(_flatten(rows), _flatten(candidate)):
             return None
         return candidate
     except Exception:  # provider failures leave deterministic extraction intact
@@ -215,7 +250,8 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
                 # Recover an empty/broken row grid from words occupying the table bbox.
                 words = _words(page, rect)
                 current = result.rows[_id(block, i)]
-                if words and (len(current) < 2 or _flatten(current).strip() == _text(block).replace("|", " ").strip()):
+                plain = _text(block).replace("\\|", "|").replace("|", " ")
+                if words and (len(current) < 2 or _flatten(current).strip() == plain.strip()):
                     cols = _cluster_columns(words)
                     rebuilt = _rows_from_words(words, cols)
                     heading_matches = rebuilt and current and _tokens(_flatten([rebuilt[0]])) == _tokens(_flatten([current[0]]))
@@ -244,9 +280,15 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
                     result.rows[_id(table, t_idx)].extend(loose_rows)
                     _report(result, "recover_loose_page_break_row", table, t_idx, f"Joined loose words from page {page_no} into the table using x positions.")
 
-        # Page-break continuation: same-width adjacent table on following page; append rows.
-        table_indices = [(i, b) for i, b in enumerate(blocks) if _kind(b) == "table" and _id(b, i) in result.rows]
+        # Page-break continuation: a same-width table on the following page, only with real continuation
+        # evidence: the header repeats, or the first table sits low and the second high on its page.  A
+        # different same-width table is NOT a continuation (finding 38).
+        table_indices = [(i, b) for i, b in enumerate(blocks)
+                         if _kind(b) == "table" and _id(b, i) in result.rows]
+        consumed: set[str] = set()
         for (i, first), (j, second) in zip(table_indices, table_indices[1:]):
+            if _id(second, j) in consumed:
+                continue
             if _page(second) != (_page(first) or 0) + 1:
                 continue
             a, b = result.rows[_id(first, i)], result.rows[_id(second, j)]
@@ -255,8 +297,18 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
             if not _text(second).strip() or not _text(first).strip():
                 continue
             repeats_header = _tokens(_flatten([b[0]])) == _tokens(_flatten([a[0]]))
+            first_box, second_box = _bbox(first), _bbox(second)
+            page_break_position = bool(
+                first_box and second_box and first_box.y0 > second_box.y0 + 50
+            )
+            if not (repeats_header or page_break_position):
+                continue
             result.rows[_id(first, i)].extend(b[1:] if repeats_header else b)
-            _report(result, "join_continued_table", first, i, f"Joined page {_page(second)} continuation into one table; source rows retained.")
+            # The continuation must be emitted exactly once: drop its own sidecar entry.
+            result.rows.pop(_id(second, j), None)
+            consumed.add(_id(second, j))
+            _report(result, "join_continued_table", first, i,
+                    f"Joined page {_page(second)} continuation into one table; source rows retained.")
 
         # Pictures are associated with the cell whose PDF rectangle contains their center.
         # A cell metadata record may be a Rect or a mapping with ``bbox`` and ``image``.

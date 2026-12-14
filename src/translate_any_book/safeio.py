@@ -51,7 +51,7 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def safe_slug(name: str, limit: int = 80) -> str:
+def safe_slug(name: str, limit: int = 80, max_bytes: int = 240) -> str:
     keep = []
     for ch in name:
         if ch.isalnum() or ch in "-_ .":
@@ -59,4 +59,9 @@ def safe_slug(name: str, limit: int = 80) -> str:
         else:
             keep.append("_")
     slug = "".join(keep).strip(" .") or "book"
-    return slug[:limit]
+    slug = slug[:limit]
+    data = slug.encode("utf-8")
+    if len(data) > max_bytes:
+        # ext4/NTFS limit one path component to 255 bytes; 80 emoji would be 320 bytes (finding 47).
+        slug = data[:max_bytes].decode("utf-8", "ignore").rstrip(" .") or "book"
+    return slug

@@ -76,8 +76,18 @@ _IMAGE_CONTENT_TYPES = {
 # ---------------------------------------------------------------------------
 
 
-def _safe_name(name: object, max_len: int = 80) -> str:
-    """Return a filename-safe component (no separators, bounded length)."""
+def _truncate_bytes(text: str, max_bytes: int) -> str:
+    """Cut *text* so its UTF-8 encoding fits *max_bytes* (never split a character)."""
+    if max_bytes <= 0:
+        return ""
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    return data[:max_bytes].decode("utf-8", "ignore")
+
+
+def _safe_name(name: object, max_len: int = 80, max_bytes: int = 200) -> str:
+    """Return a filename-safe component (no separators, bounded in characters AND UTF-8 bytes)."""
     text = str(name or "").strip()
     text = _INVALID_FILENAME.sub("_", text)
     text = re.sub(r"\s+", " ", text)
@@ -88,12 +98,17 @@ def _safe_name(name: object, max_len: int = 80) -> str:
         text = "_" + text
     if len(text) > max_len:
         text = text[:max_len].rstrip(" .")
+    text = _truncate_bytes(text, max_bytes).rstrip(" .")
     return text or "untitled"
 
 
 def _compose_filename(prefix: str, name: object, ext: str, max_total: int = 80) -> str:
+    prefix, ext = str(prefix), str(ext)
     room = max(1, max_total - len(prefix) - len(ext))
-    return f"{prefix}{_safe_name(name, room)}{ext}"
+    # ext4/NTFS limit a path component to 255 bytes; emoji and other 4-byte characters overflow quickly
+    # even when the character count looks short (finding 47).
+    room_bytes = max(1, 240 - len(prefix.encode("utf-8")) - len(ext.encode("utf-8")))
+    return f"{prefix}{_safe_name(name, room, room_bytes)}{ext}"
 
 
 def _ensure_within(out_dir: Path, path: Path) -> Path:
@@ -181,8 +196,39 @@ def _table_rows(text: str) -> list[str]:
     return [row for row in text.split("\n") if row.strip()]
 
 
+def _split_escaped_row(row: str) -> list[str]:
+    """Split on unescaped pipes; ``\\|`` is a literal pipe inside a cell (finding 46)."""
+    cells: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in row:
+        if escaped:
+            if ch not in "|\\":
+                buf.append("\\")
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "|":
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if escaped:
+        buf.append("\\")
+    cells.append("".join(buf))
+    return [cell.strip() for cell in cells]
+
+
 def _table_cells(row: str) -> list[str]:
-    return [cell.strip() for cell in row.split("|")]
+    return _split_escaped_row(row)
+
+
+def _list_level(block: dict) -> int:
+    try:
+        return max(1, min(9, int(block.get("level") or 1)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def _sniff_image_ext(data: bytes, fallback: str) -> str:
@@ -214,6 +260,24 @@ def _image_info(block: dict, index: int) -> tuple[str, bytes, str] | None:
     ext = _sniff_image_ext(data, path.suffix.lower())
     stem = _safe_name(block.get("id") or f"image{index + 1:04d}", 60)
     return f"{stem}{ext}", data, ext
+
+
+def _image_meta(block: dict, index: int) -> tuple[str, Path, str] | None:
+    """Like :func:`_image_info`, but without loading the image bytes into memory (DOCX streams them)."""
+    raw_path = block.get("image_path")
+    if not raw_path:
+        return None
+    path = Path(str(raw_path))
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return None
+    ext = _sniff_image_ext(head, path.suffix.lower())
+    stem = _safe_name(block.get("id") or f"image{index + 1:04d}", 60)
+    return f"{stem}{ext}", path, ext
 
 
 def _copy_asset(out_dir: Path, assets_dir: Path, block: dict, index: int) -> str | None:
@@ -267,6 +331,12 @@ def _md_table(text: str) -> str:
     return "\n".join(lines)
 
 
+def _fence(code: str) -> str:
+    """A fence strictly longer than any backtick run in *code* (finding 45)."""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", code or "")), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def _md_block(
     block: dict, index: int, asset_prefix: str, bilingual: bool, wikilinks: bool = False
 ) -> str:
@@ -278,7 +348,7 @@ def _md_block(
     if kind == "heading":
         main = f"{'#' * _level(block)} {text}{marker}"
     elif kind == "list_item":
-        main = f"- {text}{marker}"
+        main = f"{'  ' * (_list_level(block) - 1)}- {text}{marker}"
     elif kind == "table":
         main = _md_table(text) or text
         if marker:
@@ -286,7 +356,11 @@ def _md_block(
     elif kind == "caption":
         main = f"*{text}*{marker}"
     elif kind == "code":
-        main = f"```\n{text}\n```{marker}"
+        fence = _fence(text)
+        main = f"{fence}\n{text}\n{fence}"
+        if marker:
+            # A separate paragraph: appending to the closing fence would break it.
+            main += f"\n\n{marker.strip()}"
     elif kind == "image":
         info = _image_info(block, index)
         if info and wikilinks:
@@ -460,6 +534,19 @@ def _html_table(text: str) -> str:
     return "".join(parts)
 
 
+def _html_list_inner(block: dict, index: int, image_src, bilingual: bool) -> str:
+    marker = (
+        f' <small class="unverified">{_esc(UNVERIFIED_MARKER)}</small>'
+        if _is_unverified(block)
+        else ""
+    )
+    inner = f"{_esc(_text(block))}{marker}"
+    source = _source(block)
+    if bilingual and source:
+        inner += f'<blockquote class="source"><em>{_esc(source)}</em></blockquote>'
+    return inner
+
+
 def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
     kind = _kind(block)
     text = _text(block)
@@ -474,10 +561,7 @@ def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
         level = _level(block)
         main = f"<h{level}>{_esc(text)}{marker}</h{level}>"
     elif kind == "list_item":
-        inner = f"{_esc(text)}{marker}"
-        if bilingual and source:
-            inner += f'<blockquote class="source"><em>{_esc(source)}</em></blockquote>'
-        return f"<li>{inner}</li>"
+        return f"<li>{_html_list_inner(block, index, image_src, bilingual)}</li>"
     elif kind == "table":
         main = _html_table(text) + marker
     elif kind == "caption":
@@ -498,22 +582,47 @@ def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
     return main
 
 
+def _render_list_tree(items: list[tuple[int, str]]) -> str:
+    """Render (level, inner HTML) list items with real nested <ul> containers (finding 44)."""
+    roots: list[dict] = []
+    stack: list[tuple[int, dict]] = []
+    for level, inner in items:
+        node = {"inner": inner, "children": []}
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        if stack:
+            stack[-1][1]["children"].append(node)
+        else:
+            roots.append(node)
+        stack.append((level, node))
+
+    def render(nodes: list[dict]) -> str:
+        parts = ["<ul>"]
+        for node in nodes:
+            children = render(node["children"]) if node["children"] else ""
+            parts.append(f"<li>{node['inner']}{children}</li>")
+        parts.append("</ul>")
+        return "".join(parts)
+
+    return render(roots)
+
+
 def _html_blocks(blocks: Iterable[dict], image_src, bilingual: bool) -> str:
     parts: list[str] = []
-    in_list = False
+    pending: list[tuple[int, str]] = []
+
+    def flush() -> None:
+        if pending:
+            parts.append(_render_list_tree(pending))
+            pending.clear()
+
     for index, block in enumerate(blocks):
         if _kind(block) == "list_item":
-            if not in_list:
-                parts.append("<ul>")
-                in_list = True
-            parts.append(_html_block(block, index, image_src, bilingual))
+            pending.append((_list_level(block), _html_list_inner(block, index, image_src, bilingual)))
         else:
-            if in_list:
-                parts.append("</ul>")
-                in_list = False
+            flush()
             parts.append(_html_block(block, index, image_src, bilingual))
-    if in_list:
-        parts.append("</ul>")
+    flush()
     return "\n".join(parts)
 
 
@@ -556,8 +665,34 @@ _PDF_ASCII_FALLBACK = {
 }
 
 
+_NON_BMP = re.compile("[\U00010000-\U0010FFFF]")
+_NUMERIC_ENTITY = re.compile(r"&#(?:x([0-9a-fA-F]{1,6})|(\d{1,7}));", re.I)
+
+
+def _pdf_unsupported_char(text: str) -> str | None:
+    """First character the PyMuPDF PDF text layer would truncate to 16 bits, if any (finding 40)."""
+    match = _NON_BMP.search(text)
+    if match:
+        return match.group(0)
+    for match in _NUMERIC_ENTITY.finditer(text):
+        code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
+        if code > 0xFFFF:
+            return chr(code)
+    return None
+
+
 def _pdf_safe_text(text: str) -> str:
-    """Drop characters that cannot be represented in the PDF HTML at all."""
+    """Drop characters that cannot be represented in the PDF HTML at all.
+
+    Characters above U+FFFF cannot be written by the Story text layer: PyMuPDF silently truncates them to
+    16 bits (😀 -> U+1F60).  Fail clearly instead of writing a corrupt text layer.
+    """
+    unsupported = _pdf_unsupported_char(text)
+    if unsupported is not None:
+        raise ValueError(
+            "PDF export cannot represent characters above U+FFFF "
+            f"(found U+{ord(unsupported):04X}); remove the emoji/rare character or export another format."
+        )
     out: list[str] = []
     for char in text:
         code = ord(char)
@@ -654,10 +789,11 @@ def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
     if kind == "heading":
         lines += [text + marker, ""]
     elif kind == "list_item":
-        lines += [f"- {text}{marker}"]
+        lines += [f"{'  ' * (_list_level(block) - 1)}- {text}{marker}"]
     elif kind == "table":
         rows = _table_rows(text)
-        lines += rows
+        # Parse escaped cells so TXT shows one column per cell without a stray escape backslash.
+        lines += [" | ".join(_table_cells(row)) for row in rows]
         if marker:
             lines.append(marker.strip())
         if rows:
@@ -665,7 +801,10 @@ def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
     elif kind == "caption":
         lines += [text + marker, ""]
     elif kind == "code":
-        lines += ["    " + line for line in text.split("\n")] + [""]
+        lines += ["    " + line for line in text.split("\n")]
+        if marker:
+            lines.append(marker.strip())   # TXT must show the draft marker too (finding 45)
+        lines.append("")
     elif kind == "image":
         info = _image_info(block, index)
         lines += [f"[image: {info[0] if info else (text or 'missing')}]{marker}", ""]
@@ -787,18 +926,25 @@ _DOCX_STYLES = (
     "</w:styles>"
 )
 
-_DOCX_NUMBERING = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    f'<w:numbering xmlns:w="{_W_NS}">'
-    '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>'
-    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/>'
-    '<w:lvlText w:val="\u2022"/><w:lvlJc w:val="left"/>'
-    '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>'
-    '<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/></w:rPr></w:lvl>'
-    "</w:abstractNum>"
-    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
-    "</w:numbering>"
-)
+def _docx_numbering() -> str:
+    """Bullet definition with one level per nesting depth (finding 44)."""
+    levels = []
+    for ilvl in range(9):
+        levels.append(
+            f'<w:lvl w:ilvl="{ilvl}"><w:start w:val="1"/><w:numFmt w:val="bullet"/>'
+            '<w:lvlText w:val="\u2022"/><w:lvlJc w:val="left"/>'
+            f'<w:pPr><w:ind w:left="{720 * (ilvl + 1)}" w:hanging="360"/></w:pPr>'
+            '<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/></w:rPr></w:lvl>'
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<w:numbering xmlns:w="{_W_NS}">'
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>'
+        + "".join(levels)
+        + "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        "</w:numbering>"
+    )
 
 
 def _xml_escape(value: object) -> str:
@@ -847,6 +993,16 @@ def _w_paragraph(runs: str = "", style: str | None = None) -> str:
     return f"<w:p>{ppr}{runs}</w:p>"
 
 
+def _w_list_paragraph(runs: str, level: int) -> str:
+    ilvl = max(0, min(8, level - 1))
+    ppr = (
+        '<w:pPr><w:pStyle w:val="ListBullet"/>'
+        f'<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="1"/></w:numPr>'
+        f'<w:ind w:left="{720 * (ilvl + 1)}" w:hanging="360"/></w:pPr>'
+    )
+    return f"<w:p>{ppr}{runs}</w:p>"
+
+
 def _w_table(text: str) -> str:
     rows = _table_rows(text)
     if not rows:
@@ -891,7 +1047,7 @@ def _w_image(rel_id: str, image_name: str, cx: int, cy: int, doc_id: int) -> str
     )
 
 
-def _docx_block(block: dict, index: int, media: list[tuple[str, bytes]], rels: list[tuple[str, str]],
+def _docx_block(block: dict, index: int, media: list[tuple[str, str]], rels: list[tuple[str, str]],
                 bilingual: bool) -> str:
     kind = _kind(block)
     text = _text(block)
@@ -909,7 +1065,7 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, bytes]], rels: l
         level = _level(block)
         return _w_paragraph(_w_run(text) + marker, style=f"Heading{level}")
     if kind == "list_item":
-        return _w_paragraph(_w_run(text) + marker, style="ListBullet") + source_xml
+        return _w_list_paragraph(_w_run(text) + marker, _list_level(block)) + source_xml
     if kind == "caption":
         return _w_paragraph(_w_run(text) + marker, style="Caption") + source_xml
     if kind == "code":
@@ -917,15 +1073,15 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, bytes]], rels: l
     if kind == "table":
         return _w_table(text) + _w_paragraph(marker) + source_xml
     if kind == "image":
-        info = _image_info(block, index)
+        info = _image_meta(block, index)
         if info is None:
             return _w_paragraph(_w_run(f"[image: {text or 'missing'}]") + marker, style="Caption")
-        image_name, data, ext = info
+        image_name, source_path, ext = info
         media_name = f"image{len(media) + 1}{ext}"
         rel_id = f"rIdImg{len(media) + 1}"
-        media.append((media_name, data))
+        media.append((media_name, str(source_path)))
         rels.append((rel_id, f"media/{media_name}"))
-        width, height = _image_size(str(block.get("image_path")))
+        width, height = _image_size(str(source_path))
         max_width = 5_700_000  # EMU, roughly A4 width minus 1 inch margins
         max_height = 7_000_000
         scale = min(max_width / (width * 9525), max_height / (height * 9525), 1.0)
@@ -935,8 +1091,9 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, bytes]], rels: l
     return _w_paragraph(_w_run(text) + marker) + source_xml
 
 
-def _build_docx(book: dict, chapters: list[dict], bilingual: bool) -> bytes:
-    media: list[tuple[str, bytes]] = []
+def _build_docx(book: dict, chapters: list[dict], bilingual: bool, path: Path) -> Path:
+    """Write the DOCX straight to *path*; media files are streamed with ZipFile.write (finding 48)."""
+    media: list[tuple[str, str]] = []
     image_rels: list[tuple[str, str]] = []
     body: list[str] = [_w_paragraph(_w_run(_book_title(book)), style="Title")]
     if _is_draft(book):
@@ -1000,7 +1157,7 @@ def _build_docx(book: dict, chapters: list[dict], bilingual: bool) -> bytes:
         "</Properties>"
     )
 
-    extensions = sorted({Path(name).suffix.lower() for name, _data in media})
+    extensions = sorted({Path(name).suffix.lower() for name, _source in media})
     defaults = "".join(
         f'<Default Extension="{ext.lstrip(".")}" ContentType="{_IMAGE_CONTENT_TYPES.get(ext, "application/octet-stream")}"/>'
         for ext in extensions
@@ -1013,20 +1170,18 @@ def _build_docx(book: dict, chapters: list[dict], bilingual: bool) -> bytes:
         "word/document.xml": document,
         "word/_rels/document.xml.rels": document_rels,
         "word/styles.xml": _DOCX_STYLES,
-        "word/numbering.xml": _DOCX_NUMBERING,
+        "word/numbering.xml": _docx_numbering(),
         "docProps/core.xml": core,
         "docProps/app.xml": app,
     }
-    for name, data in media:
-        parts[f"word/media/{name}"] = data
 
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in parts.items():
             archive.writestr(name, data)
-    payload = buffer.getvalue()
+        for name, source in media:
+            archive.write(source, f"word/media/{name}")
     _validate_ooxml(
-        payload,
+        path,
         required=[
             "[Content_Types].xml",
             "_rels/.rels",
@@ -1035,7 +1190,7 @@ def _build_docx(book: dict, chapters: list[dict], bilingual: bool) -> bytes:
             "word/styles.xml",
         ],
     )
-    return payload
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -1102,8 +1257,9 @@ def _build_epub(
     _epub.write_epub(str(path), eb)
 
 
-def _validate_ooxml(payload: bytes, required: Iterable[str]) -> None:
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+def _validate_ooxml(payload: bytes | Path, required: Iterable[str]) -> None:
+    source = io.BytesIO(payload) if isinstance(payload, (bytes, bytearray)) else payload
+    with zipfile.ZipFile(source) as archive:
         names = set(archive.namelist())
         missing = [name for name in required if name not in names]
         if missing:
@@ -1111,7 +1267,10 @@ def _validate_ooxml(payload: bytes, required: Iterable[str]) -> None:
         for name in names:
             if name.endswith((".xml", ".rels")):
                 try:
-                    ET.fromstring(archive.read(name))
+                    # Incremental parse: never builds a whole XML tree for a large document (finding 48).
+                    with archive.open(name) as handle:
+                        for _event, element in ET.iterparse(handle, events=("end",)):
+                            element.clear()
                 except ET.ParseError as exc:  # pragma: no cover - defensive
                     raise ValueError(f"malformed XML in {name}: {exc}") from exc
 
@@ -1212,9 +1371,18 @@ def export(
             elif fmt == "pdf":
                 written.append(_export_pdf(book, out_dir, path, group, bilingual))
             elif fmt == "docx":
-                written.append(
-                    _atomic_write(out_dir, path, _build_docx(book, group, bilingual))
-                )
+                fd, tmp_name = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".docx")
+                os.close(fd)
+                try:
+                    _build_docx(book, group, bilingual, Path(tmp_name))
+                    os.replace(tmp_name, _ensure_within(out_dir, path))
+                finally:
+                    try:
+                        if os.path.exists(tmp_name):
+                            os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                written.append(_ensure_within(out_dir, path))
             elif fmt == "epub":
                 fd, tmp_name = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".epub")
                 os.close(fd)

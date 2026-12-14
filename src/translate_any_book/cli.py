@@ -621,12 +621,15 @@ def cmd_coverage(args):
     jid = _resolve_job(db, args.job)
     doc = load_document(s.workspace / "jobs" / jid / "document.json") or extract(db.job(jid)["source_path"])
     r = coverage_report(db, jid, doc)
+    not_measured = False
     if r.get("source_problem"):
         ext_line = (f"Extraction: NOT CHECKED - the original file cannot be read any more ({r['source_problem']}).\n"
                     "  Put the book back where it was to check this part.")
     elif r["extraction_coverage_percent"] is None:
         ext_line = ("Extraction: NOT CHECKED - the original has no sentences of 8 or more words to compare "
                     "(very short texts cannot be checked this way).")
+        # A nonempty source that yields no measurable sentence must never pass as "0 missing" (finding 30).
+        not_measured = bool(r.get("source_has_text"))
     else:
         ext_line = (f"Extraction: {r['extraction_coverage_percent']}% of {r['source_sentences']} source sentences "
                     f"found ({r['missing_from_extraction']} missing)")
@@ -634,7 +637,7 @@ def cmd_coverage(args):
                  f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
                  f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)")
     bad = (r.get("source_problem") or r["missing_from_extraction"] or r["untranslated_count"]
-           or r["number_mismatch_count"])
+           or r["number_mismatch_count"] or not_measured)
     return EXIT_GATE if bad else EXIT_OK
 
 
