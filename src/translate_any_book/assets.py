@@ -8,7 +8,7 @@ kept one file per placement instead of per unique picture.  This module:
 * links every asset to a caption block and the block it belongs after;
 * keeps PDF tables as text blocks *and* stores a visual reference crop;
 * extracts EPUB <img> items in spine order with figure captions/alt text;
-* deduplicates identical crops, writes atomically, and only touches
+ * tracks repeated crop bytes without collapsing placements, writes atomically, and only touches
   ``source_path`` and ``out_dir``.
 
 No AI / network calls: the same input always produces the same manifest.
@@ -420,7 +420,6 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                 digest = _sha256(data)
                 if digest in seen:
                     seen[digest]["duplicates"] += 1
-                    continue
                 counters[(chapter, page_no)] += 1
                 number = counters[(chapter, page_no)]
                 filename = f"{chapter:03d}-p{page_no:04d}-{number:02d}.png"
@@ -434,7 +433,7 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                     page_blocks, raw_rect, chapter, geometry, first_by_chapter,
                 )
                 entries.append(entry)
-                seen[digest] = entry
+                seen.setdefault(digest, entry)
 
             # --- tables: keep text blocks, add a visual reference crop --------
             try:
@@ -453,7 +452,6 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                 digest = _sha256(data)
                 if digest in seen:
                     seen[digest]["duplicates"] += 1
-                    continue
                 counters[(chapter, page_no)] += 1
                 number = counters[(chapter, page_no)]
                 filename = f"{chapter:03d}-p{page_no:04d}-{number:02d}.png"
@@ -467,7 +465,7 @@ def _extract_pdf(source_path: Path, blocks, chapters, out_dir: Path):
                     page_blocks, table_rect, chapter, geometry, first_by_chapter,
                 )
                 entries.append(entry)
-                seen[digest] = entry
+                seen.setdefault(digest, entry)
 
     return entries
 
@@ -669,7 +667,6 @@ def _extract_epub(source_path: Path, blocks, chapters, out_dir: Path):
             digest = _sha256(png)
             if digest in seen:
                 seen[digest]["duplicates"] += 1
-                continue
 
             counters[(chapter, 0)] += 1
             number = counters[(chapter, 0)]
@@ -691,7 +688,7 @@ def _extract_epub(source_path: Path, blocks, chapters, out_dir: Path):
                 entry["anchor_block_id"] = _block_id(tables[cell[0]])
                 entry["cell"] = [cell[1], cell[2]]
                 entries.append(entry)
-                seen[digest] = entry
+                seen.setdefault(digest, entry)
                 continue
             # Otherwise: the block whose text matches the element just before the image; the block count is only
             # the fallback.
@@ -708,7 +705,7 @@ def _extract_epub(source_path: Path, blocks, chapters, out_dir: Path):
                 entry["anchor_block_id"] = _block_id(fallback) if fallback else None
 
             entries.append(entry)
-            seen[digest] = entry
+            seen.setdefault(digest, entry)
 
     return entries
 

@@ -746,14 +746,7 @@ def _export_pdf(
     fd, tmp2 = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".pdf")
     os.close(fd)
     try:
-        try:
-            _render_pdf(html_text, Path(tmp1))
-        except Exception:
-            try:
-                os.unlink(tmp1)
-            except OSError:
-                pass
-            _render_pdf(_pdf_ascii_fallback(html_text), Path(tmp1))
+        _render_pdf(html_text, Path(tmp1))
         doc = pymupdf.open(tmp1)
         try:
             for number, page in enumerate(doc, start=1):

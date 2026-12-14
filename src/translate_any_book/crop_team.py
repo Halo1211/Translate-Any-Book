@@ -372,7 +372,7 @@ def run_crop_team(source_pdf, manifest, asset_dir, *, ai=None) -> dict:
             if e is None or e.get("excluded"):
                 continue
             k = f["kind"]
-            if k in ("duplicate", "blank", "strip", "junk"):
+            if k in ("duplicate", "blank", "junk"):
                 e["excluded"], e["excluded_reason"] = True, k
                 applied["excluded"] += 1
             elif k in ("possibly_cut", "cut") and pdf is not None and f.get("side") in SIDES:

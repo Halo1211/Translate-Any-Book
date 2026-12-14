@@ -719,7 +719,9 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                     indent = "  " * max(0, (b.get("level") or 1) - 1)
                     lines.append(indent + (text if _ORDERED.match(text) else "- " + text))
                 elif b["kind"] == "code":
-                    lines.append("```\n" + text + "\n```")
+                    from .exporters import _fence
+                    fence = _fence(text)
+                    lines.append(f"{fence}\n{text}\n{fence}")
                 elif b["kind"] == "table":
                     rows = [[c.strip() for c in r.split(" | ")] for r in text.splitlines()]
                     for a in anchors.get(b["id"], []):

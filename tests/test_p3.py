@@ -58,7 +58,7 @@ def _build_image_pdf(path: Path):
     page.insert_image(pymupdf.Rect(72, 120, 272, 270), pixmap=picture)
     page.insert_text((72, 300), "Figure 1. A red rectangle.", fontsize=11)
 
-    # Same image again further down the page: must be deduplicated.
+    # Same image again further down the page: both placements must stay in the manifest.
     page.insert_image(pymupdf.Rect(72, 500, 272, 650), pixmap=picture)
 
     # 10x10 decoration: must be skipped.
@@ -69,7 +69,7 @@ def _build_image_pdf(path: Path):
     doc.close()
 
 
-def test_pdf_crops_skips_decorations_dedupes_and_links_caption(tmp_path):
+def test_pdf_crops_skips_decorations_keeps_repeated_placements_and_links_caption(tmp_path):
     pdf = tmp_path / "book.pdf"
     out = tmp_path / "assets"
     _build_image_pdf(pdf)
@@ -79,10 +79,11 @@ def test_pdf_crops_skips_decorations_dedupes_and_links_caption(tmp_path):
     manifest = extract_assets(pdf, document, out)
 
     images = [entry for entry in manifest if entry["kind"] == "image"]
-    assert len(images) == 1, manifest
+    assert len(images) == 2, manifest
+    assert len({entry["file"] for entry in images}) == 2
+    assert images[0]["duplicates"] == 1
 
     entry = images[0]
-    assert entry["duplicates"] == 1
     assert entry["chapter"] == 1
     assert entry["page"] == 1
     assert entry["caption_block_id"] == caption.id
