@@ -5,7 +5,7 @@ Simple overview: [README](../../README.md#how-it-works). Other diagrams:
 [review tribunal](REVIEW_TRIBUNAL_FLOWCHART.md) · [agent routing](AGENT_ROUTING_FLOWCHART.md) ·
 [pictures](ASSET_PIPELINE_FLOWCHART.md) · [state and recovery](STATE_AND_RECOVERY.md).
 
-## 1. From setup to a plan (no AI used)
+## 1. From setup to a plan and the book brief
 
 ```mermaid
 flowchart TD
@@ -14,12 +14,15 @@ flowchart TD
     S3["Fix settings<br/>tab doctor · tab config explain"]:::human
     P1["📖 <b>tab plan</b> book<br/>looked up in the books folder"]:::io
     P2["🧹 Extract and tidy<br/>columns · broken sentences · tables<br/>pictures · page stamps"]:::local
-    P3["✂️ Split into pieces<br/>estimate AI requests"]:::local
+    P3["✂️ Split into pieces<br/>never inside a paragraph<br/>estimate AI requests"]:::local
     P4["📋 Plan shown<br/>nothing sent anywhere"]:::ok
+    A1["🧭 <b>tab analyze</b><br/>lead AI reads a sample:<br/>field · style · terms · names"]:::ai
+    A2{"🙋 You read and edit<br/>profile.yaml"}:::human
+    A3["✅ <b>--approve</b><br/>brief used for this book"]:::ok
 
     S1 --> S2
     S2 -- "no" --> S3 --> S1
-    S2 -- "yes" --> P1 --> P2 --> P3 --> P4
+    S2 -- "yes" --> P1 --> P2 --> P3 --> P4 --> A1 --> A2 --> A3
 
     classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
     classDef local fill:#6e7781,stroke:#424a53,color:#fff
@@ -33,8 +36,9 @@ flowchart TD
 ```mermaid
 flowchart TD
     T0["▶️ <b>tab start</b> / <b>tab resume</b><br/>takes the job lock, so only one window works on it"]:::local
-    T1["🤖 <b>Translator</b> AI"]:::ai
-    C1["📏 <b>Rule checks</b><br/>numbers · units · doses<br/>negations · at least / at most<br/>links · tables · length"]:::check
+    T1["🤖 <b>Translator</b> AI<br/>with the book brief<br/>and learned terms"]:::ai
+    LS["🧠 <b>Lesson saved</b><br/>corrected term used for<br/>the next pieces"]:::ok
+    C1["📏 <b>Rule checks</b><br/>numbers · units · doses<br/>negations · at least / at most<br/>links · tables · glossary"]:::check
     C2["🧐 <b>Checker 1</b> AI"]:::ai
     C3["🧐 <b>Checker 2</b> AI<br/>optional, other company"]:::ai
     Q{"Any problem?"}:::check
@@ -52,6 +56,7 @@ flowchart TD
     J -- "repair" --> R
     J -- "ask human" --> B
     R -- "yes" --> F --> C1
+    F -. "term corrected<br/>and passed" .-> LS -.-> T1
     R -- "no" --> B
     B --> H
     H -- "tab approve" --> OK
@@ -76,7 +81,7 @@ flowchart TD
     X["💥 Crash or power cut"]:::human
     D{"All pieces verified<br/>or approved?"}:::check
     N["🙋 <b>needs_human</b><br/>tab review"]:::human
-    E["📦 <b>tab export</b><br/>written to a staging folder,<br/>then swapped in at once"]:::io
+    E["📦 <b>tab export</b><br/>written to a staging folder,<br/>text check: no word may be lost,<br/>then swapped in at once"]:::io
     O["📁 <b>workspace/output/&lt;title&gt;</b><br/>formats/ Word · PDF · EPUB · HTML<br/>Obsidian notes · pictures"]:::io
     V["📊 <b>tab coverage</b><br/>extraction % · translation %"]:::ok
     G["Draft export, clearly marked<br/>tab export --allow-unverified"]:::human

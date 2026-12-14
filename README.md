@@ -43,8 +43,10 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
 flowchart LR
     A["📖 <b>Your book</b><br/>PDF · EPUB · Word<br/>HTML · Markdown · TXT"]:::io
     B["🧹 <b>Read &amp; tidy</b><br/>columns, tables, pictures<br/>page stamps removed"]:::step
+    L["🧭 <b>Lead AI studies the book</b><br/>terms · style · names<br/>you approve it"]:::human
     C["✂️ <b>Split</b><br/>into small pieces"]:::step
     D["🤖 <b>Translate</b><br/>with your AI tool"]:::ai
+    M["🧠 <b>Lessons</b><br/>corrected terms are<br/>remembered"]:::ai
     E{"🔍 <b>Check</b><br/>rules + AI checkers"}:::check
     F["🛠️ <b>Repair</b><br/>only what is wrong"]:::ai
     G["🙋 <b>You decide</b><br/>tab review"]:::human
@@ -52,9 +54,10 @@ flowchart LR
     I["📦 <b>Export</b><br/>Word · PDF · EPUB<br/>HTML · Obsidian"]:::io
     J["📊 <b>Coverage</b><br/>proof nothing is missing"]:::ok
 
-    A --> B --> C --> D --> E
+    A --> B --> L --> C --> D --> E
     E -- "OK" --> H
     E -- "problem" --> F --> E
+    F -. "learns" .-> M -. "next pieces" .-> D
     E -- "still unsure<br/>after 2 repairs" --> G --> H
     H --> I --> J
 
@@ -67,14 +70,19 @@ flowchart LR
 ```
 
 1. **Read and tidy.** TAB reads the book on your computer and repairs the layout: two-column pages, sentences
-   broken across pages, lists, tables and pictures. Lines printed on every page ("Downloaded from…") are removed.
-2. **Translate.** The book is cut into small pieces and each one goes to the AI tool you chose.
-3. **Check.** Every piece is checked by fixed rules (same numbers and units, no lost "do not", "at least", links)
+   broken across pages, lists, tables (also tables continued on the next page) and pictures. Lines printed on
+   every page ("Downloaded from…") are removed.
+2. **Study the book.** The lead AI reads a sample and proposes a brief for *this* book: its field, style rules,
+   important terms and names to keep. You read it, change it if needed, and approve it (`tab analyze`).
+3. **Translate.** The book is cut into small pieces (never inside a paragraph) and each one goes to the AI tool
+   you chose, with the book brief.
+4. **Check.** Every piece is checked by fixed rules (same numbers and units, no lost "do not", "at least", links)
    **and** by one or two AI checkers, ideally from another company. If they disagree, a judge AI decides.
-4. **Repair.** Only the wrong parts are sent back to be fixed, then checked again. If a problem is still there
+5. **Repair and learn.** Only the wrong parts are sent back to be fixed, then checked again. A corrected term is
+   remembered for the rest of the book (and, once you confirm it, for later books). If a problem is still there
    after two repairs, TAB stops that piece and asks **you**, instead of guessing.
-5. **Export.** The verified book is written in the formats you want, and `tab coverage` proves that every sentence
-   of the original was translated.
+6. **Export.** The verified book is written in the formats you want. Layout tidying may never remove a word, and
+   `tab coverage` proves that every sentence of the original was translated.
 
 Everything is saved as it happens: you can stop at any moment and continue later with `tab resume`.
 The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/architecture](docs/architecture/END_TO_END_FLOWCHART.md).
@@ -92,6 +100,8 @@ The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/ar
   OpenAI-compatible, Anthropic or Gemini API.
 - **Private by default.** No telemetry. Book text goes only to the AI tools you choose, and to online ones only
   after you explicitly allow it. API keys are never stored by TAB.
+- **Personal for every book, and it learns.** A lead AI studies each book first (you approve its brief), and
+  terms corrected by the checkers are remembered so the same mistake does not come back.
 - **Made for long books.** Work is saved continuously: stop at any time and continue later, even after a crash.
 - **Made for everyone.** A guided setup, plain-language messages, and an illustrated guide that starts from zero.
 
@@ -106,6 +116,7 @@ The detailed diagrams (checking, recovery, pictures, AI routing) are in [docs/ar
 ```
 tab setup                          # choose your AI and the language
 tab plan "My Book.pdf"             # free estimate, no AI used (put the book in the books folder)
+tab analyze "My Book.pdf"          # the lead AI studies the book; read it, then: --approve
 tab start "My Book.pdf" --limit 3  # small real test
 tab start "My Book.pdf"            # the whole book (stop and continue any time with: tab resume)
 tab export --format docx,pdf       # write the result

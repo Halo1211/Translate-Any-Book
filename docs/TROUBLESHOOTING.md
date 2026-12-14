@@ -81,6 +81,13 @@ the privacy question, or choose a tool that runs on your computer (Ollama).
 A second TAB window is already translating this book. Let it finish, or stop it with `tab pause`, then
 `tab resume`. (After a crash or power cut this message does not appear: just type `tab resume`.)
 
+**"The analysis would send a sample of the book to … but sending book text online is not allowed"**
+`tab analyze` uses the same privacy rule as translating. Allow online AI in `tab setup`, or use a local AI.
+
+**The book analysis proposed a wrong term.**
+Open the `profile.yaml` file whose path `tab analyze` showed (with Notepad), correct the term, save, and run
+`tab analyze "My Book.pdf" --approve`. A wrong *learned* term: `tab lessons --forget "<term>"`.
+
 **"budget cap reached"**
 TAB stopped at the limit you set for AI requests or cost. Raise it, for example
 `tab config set budget.max_ai_calls_per_book 2000`, then `tab resume`.

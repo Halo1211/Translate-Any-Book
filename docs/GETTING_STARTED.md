@@ -23,13 +23,15 @@ The pictures were made on Windows. Notes for **macOS** and **Linux** are marked 
 6. [Step 4 — Check your computer](#step-4--check-your-computer)
 7. [Step 5 — Choose your AI and language](#step-5--choose-your-ai-and-language)
 8. [Step 6 — Put your book in the books folder](#step-6--put-your-book-in-the-books-folder)
-9. [Step 7 — A small test first](#step-7--a-small-test-first)
-10. [Step 8 — Translate the whole book](#step-8--translate-the-whole-book)
-11. [Step 9 — Get your translated book](#step-9--get-your-translated-book)
-12. [Step 10 — Check that nothing is missing](#step-10--check-that-nothing-is-missing)
-13. [If TAB asks for your decision](#if-tab-asks-for-your-decision)
-14. [Let your AI do it for you](#let-your-ai-do-it-for-you)
-15. [Words used in this guide](#words-used-in-this-guide)
+9. [Step 7 — Let the lead AI study your book](#step-7--let-the-lead-ai-study-your-book)
+10. [Step 8 — A small test first](#step-8--a-small-test-first)
+11. [Step 9 — Translate the whole book](#step-9--translate-the-whole-book)
+12. [Step 10 — Get your translated book](#step-10--get-your-translated-book)
+13. [Step 11 — Check that nothing is missing](#step-11--check-that-nothing-is-missing)
+14. [If TAB asks for your decision](#if-tab-asks-for-your-decision)
+15. [TAB learns from its corrections](#tab-learns-from-its-corrections)
+16. [Let your AI do it for you](#let-your-ai-do-it-for-you)
+17. [Words used in this guide](#words-used-in-this-guide)
 
 ---
 
@@ -176,7 +178,28 @@ every page ("Downloaded from …") and removed it, so it is not translated.
 > Your book can also stay where it is: give its full path instead, for example
 > `tab plan "local-home\Downloads\My Book.pdf"`.
 
-## Step 7 — A small test first
+## Step 7 — Let the lead AI study your book
+
+Every book is different: a cookbook, a novel and a medical textbook need different words and a different style.
+Before translating, let the **lead AI** read a sample of your book (the chapter titles and a few passages):
+
+```
+tab analyze "My Book.pdf"
+```
+
+It proposes, for this book only: what kind of book it is, a few style rules, the important terms with the
+translation to use **every time**, and names or abbreviations that must stay as they are. This is one AI request.
+Nothing is used yet: **read it first**. If a term is wrong, open the file whose name TAB shows
+(`profile.yaml`, with Notepad) and change it. When you are happy:
+
+```
+tab analyze "My Book.pdf" --approve
+```
+
+From now on every piece of this book is translated and checked with these terms and rules. `tab plan` shows
+whether the analysis is approved. (You can skip this step; TAB then works without a book brief.)
+
+## Step 8 — A small test first
 
 Translate only the first 3 pieces, to see the quality before doing the whole book:
 
@@ -195,9 +218,9 @@ tab status
 ![tab status: pieces translated and checked, AI requests used](images/05-status.png)
 
 *Verified* means the piece passed TAB's automatic checks (numbers, units, "do not", "at least"…) **and** the AI
-checker. To read the test, export it now ([step 9](#step-9--get-your-translated-book)) and come back.
+checker. To read the test, export it now ([step 10](#step-10--get-your-translated-book)) and come back.
 
-## Step 8 — Translate the whole book
+## Step 9 — Translate the whole book
 
 When you like the test, start the whole book:
 
@@ -214,7 +237,7 @@ A long book can take hours. That is fine:
 
 ![The progress page in the browser](images/06-dashboard.png)
 
-## Step 9 — Get your translated book
+## Step 10 — Get your translated book
 
 When `tab status` says everything is verified, write the result in the formats you want:
 
@@ -250,13 +273,15 @@ The folder with your translated book opens. It is inside the TAB folder, in **`w
 - **`formats`** — your translated book as Word, PDF, EPUB, HTML… files. **This is what most people want.**
 - **`001.md`, `002.md`…** — the same chapters as notes for Obsidian (open the whole folder as an Obsidian vault).
 - **`assets`** — the pictures of the book.
-- **`00 - Layout report.md`** — what TAB tidied in the layout.
+- **`00 - Layout report.md`** — what TAB tidied in the layout. Tidying only changes how the text looks, never
+  which words it contains: before saving, TAB checks that every translated word is in the notes
+  (`tab export` says *every translated word is in the notes*).
 
 This is a page of a real exported PDF. Pictures stay next to their text, with translated captions:
 
 ![A page of the translated PDF with a picture and its caption](images/10-result-pdf.png)
 
-## Step 10 — Check that nothing is missing
+## Step 11 — Check that nothing is missing
 
 ```
 tab coverage
@@ -284,6 +309,20 @@ You see the original sentence, the translation and what is wrong. Then choose:
 - `tab approve <job> <piece>` — accept it yourself, after reading it (the exact command is shown by `tab review`).
 
 Pieces that you have not decided on are marked clearly if you export anyway (`tab export --allow-unverified`).
+
+## TAB learns from its corrections
+
+When a checker finds a wrongly translated term (for example *brain* translated with the wrong word) and the repair
+passes, TAB remembers the correct term and gives it to the translator for **the rest of the book**, so the same
+mistake does not come back. See what it learned:
+
+```
+tab lessons
+```
+
+A lesson you **confirm** is also used for **every later book** in the same language:
+`tab lessons --confirm "brain"`. A wrong lesson can be removed: `tab lessons --forget "brain"`. Lessons you have
+not confirmed only guide the translator; they never block your book.
 
 ## Changing settings later
 

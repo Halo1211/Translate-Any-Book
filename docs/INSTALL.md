@@ -85,6 +85,8 @@ If `tab` is not found, use the always-available fallback from the TAB folder:
 |---|---|
 | `books/` | **put your books here**; `tab plan "My Book.pdf"` finds them by name |
 | `workspace/output/<book title>/` | **your translated books** (`formats/` holds Word, PDF, EPUB, HTML…); `tab open` opens it |
+| `workspace/books/` | the approved analysis (`profile.yaml`) and learned terms (`lessons.yaml`) of each book |
+| `workspace/lessons/` | terms you confirmed for all books, per language |
 | `workspace/` (rest) | the job database and work files, so translations can be resumed |
 | `settings.yaml` | your choices from `tab setup` |
 | `Open-TAB.cmd`, `tab.cmd`, `tab` | starters for the `tab` command |

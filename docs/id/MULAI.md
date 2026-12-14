@@ -63,7 +63,27 @@ tab plan "Buku Saya.pdf"
 
 ![Rencana: ukuran buku dan perkiraan jumlah permintaan ke AI](../images/03-plan.png)
 
-## Langkah 6 — Coba sedikit dulu, lalu seluruh buku
+## Langkah 6 — Biarkan AI ketua mempelajari buku Anda
+
+Setiap buku berbeda. Sebelum menerjemahkan, minta AI ketua membaca contoh isi buku Anda:
+
+```
+tab analyze "Buku Saya.pdf"
+```
+
+TAB mengusulkan jenis buku, aturan gaya bahasa, istilah penting beserta terjemahan yang **selalu** dipakai, dan
+nama/singkatan yang tidak diterjemahkan. **Baca dulu**; jika ada istilah yang salah, ubah di file `profile.yaml`
+yang ditunjukkan TAB (buka dengan Notepad). Jika sudah cocok:
+
+```
+tab analyze "Buku Saya.pdf" --approve
+```
+
+**TAB juga belajar:** jika pemeriksa menemukan istilah yang salah dan perbaikannya lolos, istilah yang benar dipakai
+untuk sisa buku. Lihat dengan `tab lessons`; konfirmasi agar dipakai juga di buku berikutnya:
+`tab lessons --confirm "istilah"`.
+
+## Langkah 7 — Coba sedikit dulu, lalu seluruh buku
 
 ```
 tab start "Buku Saya.pdf" --limit 3
@@ -73,7 +93,7 @@ tab status
 Jika hasilnya bagus, terjemahkan seluruh buku dengan `tab start "Buku Saya.pdf"`. Anda boleh berhenti kapan saja
 (tutup jendela atau **Ctrl + C**); lanjutkan nanti dengan `tab resume`. Tidak ada yang hilang.
 
-## Langkah 7 — Ambil hasilnya
+## Langkah 8 — Ambil hasilnya
 
 ```
 tab export --format docx,pdf

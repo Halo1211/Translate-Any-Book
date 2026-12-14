@@ -13,6 +13,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Layout checks and reports during export.
 - Obsidian, Markdown, DOCX, PDF, EPUB, HTML, and TXT export, including book or chapter splits and bilingual output.
 - Review, retry, status, language audit, coverage, merge, and local dashboard commands.
+- Book analysis by a lead AI before translating (`tab analyze`, used only after `--approve`) and learning from
+  corrected terms (`tab lessons`, confirmed terms carry over to later books in the same language).
+- PDF tables: ruled tables are recognised as tables, and a table continued on the next page becomes one table
+  (a repeated header is removed); used only when no word of the table area would be lost.
+- Export text check: layout tidying may change how text looks, never which words it contains; a note that would
+  lose a word is kept untidied, and `tab export` reports any translated word missing from the notes.
+- Reviewers check every sentence for omissions; in the economy review modes a part with fewer sentences than its
+  original is always reviewed.
 - Beginner-friendly use: a `books` folder (books are found by file name), `tab open` to open the result folder,
   `Open-TAB.cmd` (a ready TAB window on Windows), plain-language `tab plan` and `tab doctor`.
 - Documentation for complete beginners: illustrated guide from installing an AI tool to opening the result,

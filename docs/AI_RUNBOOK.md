@@ -27,6 +27,8 @@ Add `--json` to any command (for example `tab --json status`) for machine-readab
 
 First run `tab plan "My Book.pdf"` (file name in the `books` folder, or a full path). Planning reads and estimates the book but makes no AI calls. Show the user the title, chapter count, warnings, chunk estimate, and approximate AI call range. Ask them to confirm that the plan and privacy choices are acceptable.
 
+Then offer the book analysis: `tab analyze "My Book.pdf"` makes ONE AI request with a sample of the book (the same privacy rules apply). Show the proposed field, style rules and terms, let the user correct `profile.yaml`, and only run `tab analyze "My Book.pdf" --approve` after the user agrees. Never approve it for them.
+
 Run a small real test first: `tab start "My Book.pdf" --limit 3` or, when the user prefers a chapter, `tab start "My Book.pdf" --chapters N`. The first option processes up to three chunks; the second selects chapter numbers (see `tab --json plan "My Book.pdf"` for the chapter list). Both make real provider calls. State this clearly and confirm before starting.
 
 Use `tab status` to explain progress and the next step. If work is paused or incomplete, explain that it can be continued with `tab resume`. Completed work is saved.
@@ -38,6 +40,10 @@ Run `tab review` to show items that need a human decision. Explain each finding 
 When the user is satisfied, run `tab export` and then `tab open` to show them the folder. The default export is Obsidian format (`export.formats`); `tab export --format docx,pdf` gives Word and PDF files. The user can choose Markdown, DOCX, PDF, EPUB, HTML, or TXT, split by book or chapter, and bilingual output. A normal export is blocked when the book gate has unresolved work. Do not bypass it. Only use `--allow-unverified` if the user explicitly asks after understanding that the output is marked as a draft.
 
 Run `tab coverage` to check source-to-extraction and extraction-to-translation coverage. Explain reported gaps rather than presenting a percentage as proof of correctness.
+
+## Lessons
+
+`tab lessons` lists terms TAB learned from corrections in this book. Unconfirmed lessons only guide the translator. Run `tab lessons --confirm "<term>"` (it then applies to every later book in that language) or `--forget` only on the user's explicit decision.
 
 ## Privacy rules
 
