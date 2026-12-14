@@ -155,17 +155,24 @@ def _ocr_blocks(doc: Document, page: int, text: str) -> list[Block]:
     chapter = _chapter_for_page(doc, page)
     out: list[Block] = []
     n = 0
-    for para in re.split(r"\n\s*\n", text):
-        para = re.sub(r"\s+", " ", para).strip()
-        if not para:
+    paras = re.split(r"\n\s*\n", text)
+    for para in paras:
+        lines = [line.strip() for line in para.splitlines() if line.strip()]
+        if not lines:
+            continue
+        is_table = len(lines) > 1 and all(
+            "|" in line and (line.lstrip().startswith("|") or line.count("|") >= 2) for line in lines
+        )
+        content = "\n".join(lines) if is_table else re.sub(r"\s+", " ", " ".join(lines)).strip()
+        if not content:
             continue
         n += 1
         out.append(
             Block(
                 id=f"c{chapter:03d}-o{page:04d}-{n:02d}",
                 chapter=chapter,
-                kind="paragraph",
-                text=para,
+                kind="table" if is_table else "paragraph",
+                text=content,
                 page=page,
                 level=0,
             )
@@ -192,12 +199,39 @@ def apply_ocr(doc: Document, results: dict[int, dict]) -> Document:
     ocr_text: dict[int, str] = {}
     for raw_page, result in results.items():
         page = int(raw_page)
-        if not result or result.get("error") or result.get("junk"):
+        if not result:
             continue
-        from .ocr_quality import clean_ocr
-        cleaned, crep = clean_ocr(result.get("text") or "")   # model loops, chatter, symbol runs (reported)
+        if result.get("error"):
+            cleanup_notes.append(f"page {page}: OCR failed and original page was retained for human review: "
+                                 f"{result['error']}")
+            continue
+        if result.get("warning"):
+            cleanup_notes.append(f"page {page}: {result['warning']}")
+        from .checks import ocr_junk
+        raw_text = result.get("text") or ""
+        junk = bool(result.get("junk")) or ocr_junk(raw_text)
+        if junk:
+            cleanup_notes.append(f"page {page}: OCR junk pattern detected; all OCR text was retained for human review")
+            cleaned = raw_text
+            crep = {"removed": []}
+        else:
+            from .ocr_quality import clean_ocr
+            cleaned, crep = clean_ocr(raw_text)
         removed = crep.get("removed") or []
+        quality = result.get("quality") or {}
+        numeric = quality.get("patch_numbers") or {}
+        if numeric.get("review"):
+            cleanup_notes.append(f"page {page}: OCR engines disagree on numbers; human review required: "
+                                 f"{numeric['review']}")
+        if numeric.get("applied"):
+            cleanup_notes.append(f"page {page}: numeric OCR correction applied only after independent reads agreed")
+        if quality.get("warning"):
+            cleanup_notes.append(f"page {page}: {quality['warning']}")
         if removed:
+            # The quality filter may mark suspicious material, but it may not
+            # discard any source text. Keep every removed line in the OCR block.
+            removed_text = "\n".join(entry["text"] for entry in removed)
+            cleaned = (cleaned.rstrip() + "\n\n[OCR quality review: retained flagged lines]\n" + removed_text)
             snippets = "; ".join(f'"{entry["text"][:60]}"' for entry in removed[:3])
             extra = f" (+{len(removed) - 3} more)" if len(removed) > 3 else ""
             cleanup_notes.append(

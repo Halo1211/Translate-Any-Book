@@ -232,7 +232,7 @@ def test_apply_ocr_ids_and_warnings():
     assert "page 9: no text layer (OCR needed)" in out.warnings
 
 
-def test_apply_ocr_skips_junk_and_errors():
+def test_apply_ocr_retains_junk_for_review_and_reports_errors():
     doc = make_doc(
         [b("c001-b0001", "Scanned page.", page=1)],
         warnings=["page 1: no text layer (OCR needed)"],
@@ -244,8 +244,11 @@ def test_apply_ocr_skips_junk_and_errors():
 
     out = ocr.apply_ocr(doc, results)
 
-    assert [x.id for x in out.blocks] == ["c001-b0001"]
-    assert out.warnings == ["page 1: no text layer (OCR needed)"]
+    assert [x.id for x in out.blocks] == ["c001-b0001", "c001-o0001-01"]
+    assert out.blocks[-1].text == "junk junk junk"
+    assert "page 1: no text layer (OCR needed)" not in out.warnings
+    assert any("junk pattern detected" in warning for warning in out.warnings)
+    assert any("page 3: OCR failed" in warning for warning in out.warnings)
 
 
 # --------------------------------------------------------------------------- #

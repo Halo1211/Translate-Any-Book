@@ -64,9 +64,12 @@ def cmd_doctor(args):
     from .hardware import scan
     from .providers import detect_installed
     s = _settings(args)
+    hardware = scan()
+    from .ocr_engines import inspect_engines
+    ocr_engines = inspect_engines(hardware=hardware, config=s.data.get("extraction", {}))
     rep = {"version": __version__, "python": sys.version.split()[0], "settings": str(s.path) if s.path else None,
-           "settings_problems": config.validate(s), "hardware": scan(), "harnesses": detect_installed(),
-           "workspace": str(s.workspace)}
+           "settings_problems": config.validate(s), "hardware": hardware, "harnesses": detect_installed(),
+           "ocr_engines": ocr_engines, "workspace": str(s.workspace)}
     if args.json:
         return out(args, rep) or EXIT_OK
     print(f"Translate Any Book {__version__}  (Python {rep['python']})")
@@ -76,6 +79,14 @@ def cmd_doctor(args):
     print(f"Hardware : {hw['cpu_cores']} CPU cores, RAM {hw['ram_total_gb']} GB, "
           f"GPU {', '.join(g['name'] + ' ' + str(g.get('vram_gb')) + ' GB' for g in hw['gpus']) or 'none detected'}")
     print(f"Suggested profile: {hw['suggested_profile']}  ({hw['why']})")
+    print("OCR engines:")
+    for engine in ("mineru", "ollama", "rapidocr"):
+        info = ocr_engines[engine]
+        installed = "installed" if info.get("installed") else "not installed"
+        model = "model present" if info.get("model_present") else (
+            "model status n/a" if info.get("model_present") is None else "model missing")
+        print(f"  {engine:<9} {installed}; {model}; GPU {info.get('gpu_gb') or 0:g} GB")
+    print(f"Recommended OCR: {ocr_engines['recommended']} ({ocr_engines['reason']})")
     print("AI tools on this computer:")
     support = {"verified": "tested with TAB", "untested": "may work, not tested with TAB yet",
                "experimental": "experimental"}

@@ -45,7 +45,9 @@ DEFAULTS: dict = {
     },
     "extraction": {"strip_watermarks": True, "watermark_min_pages": 3, "watermark_patterns": [],
                    "repair_pdf_reading_order": True, "repair_text": True,
-                   "ocr": {"enabled": False, "endpoint": "http://127.0.0.1:11434", "model": None, "dpi": 200}},
+                   "layout_detector": {"enabled": False, "python": None, "device": "auto", "conf": 0.25},
+                   "ocr": {"enabled": False, "engine": "auto", "endpoint": "http://127.0.0.1:11434",
+                           "model": None, "dpi": 200, "figure_text": False}},
     "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
                "layout_fix": True, "highlight": True, "visual_check": False},
     "providers": {},                   # id -> {kind, enabled, ...}
@@ -164,6 +166,26 @@ def _type_problems(d: dict) -> list[str]:
         v = sec("export").get(key)
         if v is not None and not isinstance(v, bool):
             errs.append(f"export.{key} must be true or false (got {v!r})")
+    ex = sec("extraction")
+    if ex.get("layout_detector") is not None and not isinstance(ex.get("layout_detector"), dict):
+        errs.append("extraction.layout_detector must be a mapping")
+    ld = ex.get("layout_detector") if isinstance(ex.get("layout_detector"), dict) else {}
+    if ld.get("enabled") is not None and not isinstance(ld["enabled"], bool):
+        errs.append("extraction.layout_detector.enabled must be true or false")
+    if ld.get("device", "auto") not in ("auto", "cuda", "cpu"):
+        errs.append("extraction.layout_detector.device must be auto, cuda or cpu")
+    if ld.get("python") is not None and not isinstance(ld.get("python"), str):
+        errs.append("extraction.layout_detector.python must be a path or null")
+    conf = ld.get("conf", 0.25)
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not 0 <= conf <= 1:
+        errs.append("extraction.layout_detector.conf must be between 0 and 1")
+    ocr = ex.get("ocr") if isinstance(ex.get("ocr"), dict) else {}
+    if ocr.get("enabled") is not None and not isinstance(ocr["enabled"], bool):
+        errs.append("extraction.ocr.enabled must be true or false")
+    if ocr.get("figure_text") is not None and not isinstance(ocr["figure_text"], bool):
+        errs.append("extraction.ocr.figure_text must be true or false")
+    if ocr.get("engine", "auto") not in ("auto", "mineru", "ollama", "rapidocr"):
+        errs.append("extraction.ocr.engine must be auto, mineru, ollama or rapidocr")
     return errs
 
 

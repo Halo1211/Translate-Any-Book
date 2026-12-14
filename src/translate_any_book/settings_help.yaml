@@ -80,15 +80,20 @@
   example: "false"
   default: "true"
 "extraction.ocr":
-  en: "Read scanned pages (pictures of text) with an AI vision model running on YOUR computer through Ollama. Pages never leave your computer. Set enabled: true and the model name, for example a DeepSeek-OCR or Qwen-VL model you installed in Ollama."
-  id: "Baca halaman hasil scan (gambar berisi teks) dengan model AI penglihatan yang berjalan di komputer ANDA lewat Ollama. Halaman tidak pernah keluar dari komputer Anda. Isi enabled: true dan nama modelnya, misalnya model DeepSeek-OCR atau Qwen-VL yang sudah dipasang di Ollama."
-  example: "{enabled: true, model: 'qwen2.5vl:7b'}"
-  default: "{enabled: false}"
+  en: "Read scanned pages locally with MinerU, an Ollama vision model, or RapidOCR. TAB chooses from the installed engines when engine is auto. Pages never leave your computer."
+  id: "Baca halaman scan secara lokal dengan MinerU, model vision Ollama, atau RapidOCR. TAB memilih mesin yang tersedia jika engine bernilai auto. Halaman tidak pernah keluar dari komputer Anda."
+  example: "{enabled: true, engine: auto, model: 'qwen2.5vl:7b'}"
+  default: "{enabled: false, engine: auto}"
 "extraction.ocr.enabled":
-  en: "Turn on reading of scanned pages with a local Ollama vision model. Off = scanned pages are listed as needing OCR and are not translated."
-  id: "Nyalakan pembacaan halaman scan dengan model penglihatan Ollama lokal. Mati = halaman scan hanya dicatat perlu OCR dan tidak diterjemahkan."
+  en: "Turn on local OCR for scanned pages. Off = pages are listed as needing OCR and are not translated."
+  id: "Nyalakan OCR lokal untuk halaman scan. Mati = halaman hanya dicatat perlu OCR dan tidak diterjemahkan."
   example: "true"
   default: "false"
+"extraction.ocr.engine":
+  en: "Choose auto, MinerU, Ollama vision OCR, or RapidOCR. Auto uses the local GPU, installed engines, and available Ollama model to choose; missing optional engines fall back safely."
+  id: "Pilih auto, MinerU, OCR vision Ollama, atau RapidOCR. Auto memilih berdasarkan GPU lokal, mesin terpasang, dan model Ollama yang tersedia; mesin opsional yang tidak ada akan dilewati dengan aman."
+  example: "auto"
+  default: "auto"
 "extraction.ocr.endpoint":
   en: "Address of your local Ollama. For privacy TAB only accepts addresses on this computer (127.0.0.1, localhost)."
   id: "Alamat Ollama lokal Anda. Demi privasi TAB hanya menerima alamat di komputer ini (127.0.0.1, localhost)."
@@ -104,6 +109,36 @@
   id: "Ketajaman saat halaman diubah menjadi gambar untuk OCR. Lebih tinggi membaca huruf kecil lebih baik tapi lebih lambat."
   example: "300"
   default: "200"
+"extraction.ocr.figure_text":
+  en: "Read labels and other visible text inside each exported figure with the configured local Ollama vision model. The original picture and its caption stay in the export."
+  id: "Baca label dan teks yang terlihat di dalam setiap gambar yang diekspor dengan model vision Ollama lokal yang dikonfigurasi. Gambar asli dan keterangannya tetap ada di hasil."
+  example: "true"
+  default: "false"
+"extraction.layout_detector":
+  en: "Use local DocLayout-YOLO to find figure and table boxes on PDF pages. It runs in a separate OCR Python environment; the older plugin detector remains a fallback."
+  id: "Gunakan DocLayout-YOLO lokal untuk menemukan kotak gambar dan tabel pada halaman PDF. Mesin berjalan di lingkungan Python OCR terpisah; detektor plugin lama tetap menjadi cadangan."
+  example: "{enabled: true, python: '.venv-ocr/Scripts/python.exe', device: auto, conf: 0.25}"
+  default: "{enabled: false, device: auto, conf: 0.25}"
+"extraction.layout_detector.enabled":
+  en: "Turn on the local DocLayout-YOLO subprocess detector for PDF figures and tables."
+  id: "Nyalakan detektor subprocess DocLayout-YOLO lokal untuk gambar dan tabel PDF."
+  example: "true"
+  default: "false"
+"extraction.layout_detector.python":
+  en: "Path to the Python interpreter in your OCR virtual environment. Leave empty to use .venv-ocr when present."
+  id: "Lokasi Python di lingkungan virtual OCR Anda. Kosongkan untuk memakai .venv-ocr jika tersedia."
+  example: ".venv-ocr/Scripts/python.exe"
+  default: "automatic"
+"extraction.layout_detector.device":
+  en: "Device used for layout detection: auto chooses CUDA when an 8 GB GPU is detected, otherwise CPU."
+  id: "Perangkat untuk deteksi tata letak: auto memilih CUDA jika GPU 8 GB terdeteksi, selain itu CPU."
+  example: "cuda"
+  default: "auto"
+"extraction.layout_detector.conf":
+  en: "Minimum confidence for a detected figure or table box. Lower values find more boxes but may add false positives."
+  id: "Keyakinan minimum untuk kotak gambar atau tabel yang terdeteksi. Nilai lebih rendah menemukan lebih banyak kotak tetapi dapat menambah deteksi keliru."
+  example: "0.25"
+  default: "0.25"
 "export.formats":
   en: "Which files you get when a book is finished. Pick any of: obsidian (notes vault), markdown, docx (Word), pdf, epub (e-reader), html (web page), txt."
   id: "File apa saja yang Anda dapat saat buku selesai. Pilih dari: obsidian (vault catatan), markdown, docx (Word), pdf, epub (e-reader), html (halaman web), txt."

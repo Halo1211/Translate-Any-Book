@@ -369,6 +369,11 @@ def _md_block(
             main = f"![]({asset_prefix}{info[0]}){marker}"
         else:
             main = f"*[image: {text or 'missing'}]*{marker}"
+        if block.get("figure_text"):
+            from .ocr_quality import render_figure_text
+            picture_text = render_figure_text(block["figure_text"])
+            if picture_text:
+                main += "\n\n" + picture_text
     else:
         main = f"{text}{marker}"
 
