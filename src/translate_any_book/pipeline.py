@@ -750,6 +750,23 @@ def _word_counts(text: str) -> Counter:
     return Counter(w.lower() for w in re.findall(r"[^\W_]+", text or ""))
 
 
+def _join_note_blocks(blocks: list[str]) -> str:
+    """Use blank lines between Markdown blocks, but keep adjacent callout lines together."""
+    out = ""
+    previous = ""
+    for block in blocks:
+        if not out:
+            out = block
+        else:
+            previous_is_quote = previous.lstrip().startswith(">")
+            block_is_quote = block.lstrip().startswith(">")
+            starts_new_callout = block.lstrip().startswith("> [!note]")
+            separator = "\n" if previous_is_quote and block_is_quote and not starts_new_callout else "\n\n"
+            out += separator + block
+        previous = block
+    return re.sub(r"\n{3,}", "\n\n", out).strip() + "\n"
+
+
 def _audit_output_blocks(chunks: list[dict], notes: list[Path], target_language: str,
                         source_language: str = "auto") -> dict:
     """Compare each translated block with the Markdown region immediately before its source marker."""
@@ -1106,18 +1123,39 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             final = contained(out_root, slug)
     staging = contained(out_root, f".staging-{slug}-{uuid.uuid4().hex[:6]}")
     staging.mkdir(parents=True)
+    src = Path(job["source_path"] or "")
+    source_box_count = None
+    source_doc = document
+    if source_doc is None and (layout_fix or export_settings.get("finished_note_audit", True)) and src.exists():
+        try:
+            from .prepare import prepare_document
+            job_settings = json.loads(job.get("settings_json") or "{}")
+            source_doc = prepare_document(src, job_settings.get("extraction", {}), ocr=False)
+        except Exception as e:  # noqa: BLE001 - box auditing must not block a text export
+            ledger.event(job_id, "box_count_unavailable", error=str(e)[:300])
+    source_blocks = getattr(source_doc, "blocks", None)
+    if source_blocks is not None:
+        source_box_count = sum(
+            1 for block in source_blocks
+            if (block.get("kind") if isinstance(block, dict) else getattr(block, "kind", None)) == "box"
+            and int((block.get("level", 0) if isinstance(block, dict)
+                     else getattr(block, "level", 0)) or 0) == 0
+        )
+    saved_settings = json.loads(job.get("settings_json") or "{}")
+    if (source_box_count == 0 and src.suffix.lower() == ".pdf"
+            and (saved_settings.get("extraction") or {}).get("repair_text") is False):
+        source_box_count = None
     assets: list[dict] = []
     crop_report: dict = {}
     asset_retention_report: dict = {}
     caption_alignment_report: dict = {}
     table_reports = list(getattr(document, "table_repair_reports", None) or [])
     table_review_reports: list[dict] = []
-    src = Path(job["source_path"] or "")
     if with_figures and src.suffix.lower() in (".pdf", ".epub") and src.exists():
         try:
             from . import assets as asset_mod
             from .extraction import extract
-            doc = document or extract(src)
+            doc = source_doc or extract(src)
             assets = asset_mod.extract_assets(src, doc, staging / "assets")
             job_chapters = {c["chapter"] for c in chunks}
             out_of_scope = [a for a in assets if a.get("chapter") not in job_chapters]
@@ -1295,7 +1333,8 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                     lines.append(text)
                 if bilingual and b["kind"] != "heading" and (b["text"] or "").strip():
                     lines.append(source_quote(b["text"]))
-            lines.append(f"<!-- src:{b['id']}" + (f" p{b['page']}" if b.get("page") else "") + " -->")
+            source_marker = f"<!-- src:{b['id']}" + (f" p{b['page']}" if b.get("page") else "") + " -->"
+            lines.append("> " + source_marker if b["kind"] == "box" else source_marker)
             for summary_text in summaries_after.get((c["chapter"], b["id"]), []):
                 lines.append(summary_callout(summary_text))
             if placed_here:
@@ -1349,7 +1388,7 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 all_chapters[pos - 1] if pos else None,
                 all_chapters[pos + 1] if pos + 1 < len(all_chapters) else None,
             )
-        atomic_write_text(staging / name, chapter_body.rstrip() + "\n")
+        atomic_write_text(staging / name, _join_note_blocks([chapter_body]))
         index.append(f"- [[{name[:-3]}]]")
     atomic_write_text(staging / "00 - Index.md", "\n".join(index) + "\n")
     manifest = {"job": job_id, "title": job["title"], "source_sha256": job["source_sha256"], "status": status,
@@ -1446,12 +1485,15 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
                 layout_kwargs["ai"] = layout_ai if layout_fix else None
             if "fix" in supported:
                 layout_kwargs["fix"] = layout_fix
+            if "source_box_count" in supported:
+                layout_kwargs["source_box_count"] = source_box_count
             if "finished_audit" in supported:
                 layout_kwargs["finished_audit"] = export_settings.get("finished_note_audit", True)
             if highlight and audit_emphasis and "extra_audit" in supported:
                 layout_kwargs["extra_audit"] = emphasis_audit_fn
             lrep = run_layout_team(staging, **layout_kwargs)
             manifest["layout"] = dict(lrep.get("totals") or {})
+            manifest["box_count"] = dict(lrep.get("box_count") or {})
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - layout polish must never lose the export
             ledger.event(job_id, "layout_failed", error=str(e)[:300])

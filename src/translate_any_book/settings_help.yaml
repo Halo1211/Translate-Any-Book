@@ -170,8 +170,8 @@
   example: "false"
   default: "true"
 "export.layout_fix":
-  en: "After export, the layout team checks every note (broken lists, empty or doubled headings, duplicate pictures, accidental code blocks) and fixes what is safe. It never changes a word; originals are kept in .layout-backup. Remaining issues are listed in '00 - Layout report.md'."
-  id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar terputus, judul kosong atau dobel, gambar dobel, blok kode tak sengaja) dan memperbaiki yang aman. Tidak ada kata yang diubah; aslinya disimpan di .layout-backup. Sisa masalah dicatat di '00 - Layout report.md'."
+  en: "After export, the layout team checks every note (broken lists and boxes, empty headings, duplicate pictures, accidental code blocks) and fixes only safe issues without deleting words. It compares source and note box counts; remaining issues are listed in '00 - Layout report.md'."
+  id: "Setelah ekspor, tim layout memeriksa setiap catatan (daftar dan kotak terputus, judul kosong, gambar dobel, blok kode tak sengaja) dan hanya memperbaiki masalah yang aman tanpa menghapus kata. Jumlah kotak sumber dibandingkan dengan catatan; masalah yang tersisa dicatat di '00 - Layout report.md'."
   example: "false"
   default: "true"
 "export.highlight":
@@ -241,8 +241,8 @@
   default: "8"
 
 "extraction.repair_text":
-  en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, symbol fonts read as letters, glued words. Every repair is reported and no text is dropped."
-  id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, font simbol yang terbaca sebagai huruf, kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
+  en: "Repair text the book file broke: bullets drawn as pictures, nested lists, boxes that swallowed body text, EPUB boxes marked by div/aside, symbol fonts read as letters, and glued words. Every repair is reported and no text is dropped."
+  id: "Perbaiki teks yang rusak dari file buku: butir yang digambar sebagai gambar, daftar bertingkat, kotak yang menelan teks badan, kotak EPUB bertanda div/aside, font simbol yang terbaca sebagai huruf, dan kata yang menempel. Setiap perbaikan dilaporkan dan tidak ada teks yang dibuang."
   example: "false"
   default: "true"
 "extraction.follow_epub_links":
