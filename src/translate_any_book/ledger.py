@@ -42,6 +42,68 @@ CHUNK_STATES = ("pending", "translated", "reviewing", "repairing", "passed", "bl
 DONE_STATES = ("passed", "approved")
 
 
+def _owner_pid_here(owner: str) -> int | None:
+    """PID of a lease owner 'tab-<host>-<pid>-<rand>' (or 0.1.0a1 'tab-<pid>-<rand>') on THIS computer."""
+    import socket
+    parts = owner.split("-")
+    if len(parts) < 3 or parts[0] != "tab":
+        return None
+    host, pid = (socket.gethostname(), parts[1]) if len(parts) == 3 else ("-".join(parts[1:-2]), parts[-2])
+    return int(pid) if host == socket.gethostname() and pid.isdigit() else None
+
+
+def owner_alive_here(owner: str) -> bool:
+    pid = _owner_pid_here(owner)
+    return pid is not None and pid_alive(pid)
+
+
+def owner_is_gone(owner: str) -> bool:
+    """True when a lease owner 'tab-<host>-<pid>-<rand>' ran on THIS computer and that process has ended
+    (crash, closed window, power cut): the job can be resumed at once instead of after the lease expires."""
+    import os
+    import socket
+    parts = owner.split("-")
+    if len(parts) < 3 or parts[0] != "tab":
+        return False
+    if len(parts) == 3:        # 0.1.0a1 format 'tab-<pid>-<rand>': the workspace is on this computer
+        host, pid = socket.gethostname(), parts[1]
+    else:
+        host, pid = "-".join(parts[1:-2]), parts[-2]
+    if host != socket.gethostname() or not pid.isdigit():
+        return False
+    return not pid_alive(int(pid))
+
+
+def pid_alive(pid: int) -> bool:
+    import os
+    if pid <= 0:
+        return False
+    if os.name == "nt":   # os.kill(pid, 0) would TERMINATE the process on Windows
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k.CloseHandle.argtypes = (wintypes.HANDLE,)
+        h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5   # access denied: it exists (another user's process)
+        try:
+            code = wintypes.DWORD()
+            k.GetExitCodeProcess(h, ctypes.byref(code))
+            return code.value == 259   # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class Ledger:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -138,8 +200,12 @@ class Ledger:
         now = time.time()
         with self.tx() as db:
             r = db.execute("SELECT lease_owner, lease_until FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if r and r["lease_owner"] and r["lease_owner"] != owner and (r["lease_until"] or 0) > now:
-                return False
+            if r and r["lease_owner"] and r["lease_owner"] != owner:
+                held = (r["lease_until"] or 0) > now
+                if held and not owner_is_gone(r["lease_owner"]):
+                    return False
+                if not held and owner_alive_here(r["lease_owner"]):   # expired, but its process still works
+                    return False
             db.execute("UPDATE jobs SET lease_owner=?, lease_until=? WHERE id=?", (owner, now + seconds, job_id))
         return True
 

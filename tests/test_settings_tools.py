@@ -78,7 +78,7 @@ def test_book_overrides_and_effective(tmp_path):
     override.write_text("privacy:\n  cloud_document_transfer: true\n")
     try:
         st.book_overrides(book)
-        assert False, "forbidden key accepted"
+        raise AssertionError("forbidden key accepted")
     except ValueError as exc:
         assert "privacy" in str(exc)
 
@@ -102,7 +102,6 @@ def test_diff_redacted_changed_only(tmp_path):
 def test_help_texts_are_real_not_templates():
     """Regression: worker S-1 generated 40 filler texts ('Choose X for how TAB works')."""
     import yaml
-    from pathlib import Path
     p = Path(__file__).resolve().parents[1] / "src" / "translate_any_book" / "settings_help.yaml"
     entries = yaml.safe_load(p.read_text(encoding="utf-8"))
     for key, e in entries.items():

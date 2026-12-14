@@ -652,7 +652,7 @@ def _run_noninteractive(args) -> int:
     profile = profile_flag or scan().get("suggested_profile") or "economy"
     if profile not in config.PROFILES:
         problems.append(f"--profile must be one of: {', '.join(config.PROFILES)}"
-                        f"{f' (got \'{profile_flag}\')' if profile_flag else ''}.")
+                        + (f" (got '{profile_flag}')" if profile_flag else "") + ".")
 
     routes: dict[str, str] = {}
     entries: dict[str, dict] = {}

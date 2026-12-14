@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+from glob import escape as glob_escape
+import shutil
 import re
 import random
 import threading
@@ -20,10 +22,14 @@ import yaml
 from . import checks, prompts
 from .config import Settings
 from .ledger import DONE_STATES, Ledger
-from .providers import ProviderError, make, parse_json
+from .providers import ProviderError, is_local_kind, make, parse_json
 from .safeio import atomic_write_json, atomic_write_text, contained, safe_slug, sha256_text
 
 SEVERE = ("critical", "high")
+
+
+class JobBusy(RuntimeError):
+    """Another live TAB process holds this job's lease."""
 
 
 class Paused(Exception):
@@ -79,8 +85,11 @@ class Engine:
         self.prof = settings.profile()
         self.cfg = settings.data
         self._providers = providers or {}
-        self.owner = f"tab-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        import socket
+        self.owner = f"tab-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self._stop = threading.Event()
+        self._gate_lock = threading.Lock()
+        self._lease = None
         self.glossary = self._load_glossary()
         t = self.cfg["translation"]
         self.tgt_lang = checks.pack_code(t.get("target_language"))
@@ -108,17 +117,28 @@ class Engine:
         retry_limit = int(self.cfg["orchestration"]["retry_limit"])
         timeout = int(self.cfg["orchestration"]["timeout_seconds"])
         last = None
+        cloud_ok = (self.cfg.get("privacy") or {}).get("cloud_document_transfer") is True
         for route in routes:
             pid, model = route.split(":", 1)
+            if not cloud_ok and not is_local_kind(self.cfg["providers"].get(pid) or {}):
+                # defence in depth (settings are validated before a run): never send book text online unasked
+                self.db.event(job_id, "route_skipped_privacy", role=role, provider=pid)
+                last = ProviderError("unavailable", f"{pid} is online and privacy.cloud_document_transfer is false")
+                continue
             for attempt in range(1, retry_limit + 2):
-                self._budget_gate(job_id)
-                tid = self.db.start_task(job_id, chunk_id, role, pid, model, attempt, revision, sha256_text(prompt))
+                with self._gate_lock:   # check the budget and register the call as one step (parallel workers)
+                    self._budget_gate(job_id)
+                    tid = self.db.start_task(job_id, chunk_id, role, pid, model, attempt, revision,
+                                             sha256_text(prompt))
                 try:
                     res = self.provider(pid).run(model, prompt, timeout)
                     obj = parse_json(res.text)
                     self.db.finish_task(job_id, tid, "completed", res.usage)
                     return obj
-                except ProviderError as e:
+                except BaseException as e:
+                    if not isinstance(e, ProviderError):   # unexpected: record it, never leave the task "running"
+                        self.db.finish_task(job_id, tid, "failed", None, f"{type(e).__name__}: {e}"[:500])
+                        raise
                     self.db.finish_task(job_id, tid, "failed", None, str(e)[:500])
                     last = e
                     if e.kind in ("auth", "quota", "unavailable"):
@@ -133,6 +153,9 @@ class Engine:
     def _budget_gate(self, job_id):
         if self._stop.is_set():
             raise Paused("stop requested")
+        lease = getattr(self, "_lease", None)
+        if lease and lease[0] == job_id:          # heartbeat: a long chunk must not lose the job to another process
+            self.db.renew_lease(job_id, self.owner, lease[1])
         cap = self.cfg["budget"].get("max_ai_calls_per_book")
         if cap and self.db.ai_calls(job_id) >= int(cap):
             raise Paused(f"budget cap reached: {cap} AI calls")
@@ -213,7 +236,8 @@ class Engine:
                     keydata = json.dumps(sorted((it["id"], it["source"], it["draft"]) for it in items),
                                          ensure_ascii=False, separators=(",", ":"))
                     cache_key = hashlib.sha256("\0".join((prompts.PROMPT_VERSION, route, t["target_language"],
-                                                              keydata, str(rev))).encode("utf-8")).hexdigest()
+                                                              keydata, str(rev), f"medical={bool(medical)}")
+                                                             ).encode("utf-8")).hexdigest()
                     cached = self.db.get_review_cache(cache_key) if items else {"issues": []}
                     if cached is not None:
                         per_reviewer[r] = cached
@@ -300,24 +324,34 @@ class Engine:
     def run(self, job_id: str, limit: int | None = None) -> dict:
         lease = int(self.cfg["orchestration"]["lease_seconds"])
         if not self.db.acquire_lease(job_id, self.owner, lease):
-            raise RuntimeError("another TAB process is already running this job")
+            raise JobBusy("another TAB window is still working on this job. Wait for it to finish, or stop it "
+                               "with `tab pause` and then run `tab resume`.")
         self.db.set_job_state(job_id, "running", owner=self.owner)
         stop_reason = None
         try:
             todo = self.db.chunks(job_id, ("pending", "translated", "reviewing", "repairing"))
-            if limit:
-                todo = todo[:limit]
+            if limit is not None:
+                todo = todo[:max(0, limit)]
+            self._lease = (job_id, lease)          # renewed before every AI call (see _budget_gate)
             with ThreadPoolExecutor(max_workers=self.prof["max_workers"]) as ex:
                 futs = {}
                 for c in todo:
                     futs[ex.submit(self._safe_chunk, job_id, c)] = c["id"]
-                for f in as_completed(futs):
-                    r = f.result()
-                    self.db.renew_lease(job_id, self.owner, lease)
-                    if isinstance(r, Paused) and not stop_reason:
-                        stop_reason = str(r)
-                        self._stop.set()
+                try:
+                    for f in as_completed(futs):
+                        r = f.result()
+                        self.db.renew_lease(job_id, self.owner, lease)
+                        if isinstance(r, Paused) and not stop_reason:
+                            stop_reason = str(r)
+                            self._stop.set()
+                except BaseException:
+                    # Ctrl+C (or any crash): stop starting new AI calls at once, drop queued chunks
+                    self._stop.set()
+                    ex.shutdown(wait=True, cancel_futures=True)
+                    self.db.set_job_state(job_id, "paused", reason="stopped by the user")
+                    raise
         finally:
+            self._lease = None
             self.db.release_lease(job_id, self.owner)
         counts = self.db.counts(job_id)
         job = self.db.job(job_id)
@@ -459,6 +493,15 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
     status = "reviewed" if complete else "draft_unverified"
     slug = safe_slug(job["title"] or job_id)
     final = contained(out_root, slug)
+    if final.exists():
+        # another book (or another chapter selection) with the same title must never be overwritten
+        try:
+            owner = json.loads((final / "manifest.json").read_text(encoding="utf-8")).get("job")
+        except (OSError, ValueError):
+            owner = None
+        if owner != job_id:
+            slug = f"{slug} - {job_id}"
+            final = contained(out_root, slug)
     staging = contained(out_root, f".staging-{slug}-{uuid.uuid4().hex[:6]}")
     staging.mkdir(parents=True)
     assets: list[dict] = []
@@ -566,9 +609,6 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
         manifest["formats"] = {f: [str(p.relative_to(staging)) for p in written if p.suffix.lstrip(".") in
                                    (f, "md" if f == "markdown" else f)] for f in extra}
     atomic_write_json(staging / "manifest.json", manifest)
-    if final.exists():
-        backup = contained(out_root, f".previous-{slug}-{int(time.time())}")
-        os.replace(final, backup)
     if highlight:
         from .checks import _pack
         from .enrich import emphasize
@@ -591,6 +631,10 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             atomic_write_json(staging / "manifest.json", manifest)
         except Exception as e:  # noqa: BLE001 - an optional check must never lose the export
             ledger.event(job_id, "visual_check_failed", error=str(e)[:300])
+    if final.exists():   # only now, when the new export is complete: keep exactly one previous version
+        for old_backup in out_root.glob(f".previous-{glob_escape(slug)}-*"):
+            shutil.rmtree(old_backup, ignore_errors=True)
+        os.replace(final, contained(out_root, f".previous-{slug}-{int(time.time())}"))
     os.replace(staging, final)
     ledger.event(job_id, "exported", path=str(final), status=status)
     return {"path": str(final), "status": status, "manifest": manifest}

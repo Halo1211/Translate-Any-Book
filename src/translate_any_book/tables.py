@@ -233,7 +233,7 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
             if not related:
                 continue
             t_idx, table = related
-            tr = _bbox(table)
+            _bbox(table)
             words = _words(page, rect)
             base_rows = result.rows.get(_id(table, t_idx), [])
             width = _row_width(base_rows)
@@ -293,7 +293,6 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
                         if target_dir is None:
                             continue
                         from pathlib import Path
-                        import hashlib
                         target_dir = Path(target_dir)
                         target_dir.mkdir(parents=True, exist_ok=True)
                         name = f"{_id(block, i)}-r{row_no + 1}-c{col_no + 1}-{image_no + 1}.png"

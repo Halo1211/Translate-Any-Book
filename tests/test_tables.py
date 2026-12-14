@@ -4,7 +4,6 @@ from pathlib import Path
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 import pymupdf as fitz
-from pathlib import Path
 
 from translate_any_book.extraction import Block, Document
 from translate_any_book.tables import repair_tables, review_table_with_ai, render_colspan

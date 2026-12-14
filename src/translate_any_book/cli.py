@@ -22,6 +22,9 @@ def out(args, obj, human: str | None = None):
 
 
 def _settings(args):
+    if args.settings and not Path(args.settings).is_file():
+        raise config.ConfigError(f"the settings file {args.settings} does not exist. Check the name, or create it "
+                                 f"with: tab setup --settings \"{args.settings}\"")
     return config.load(args.settings)
 
 
@@ -190,22 +193,52 @@ def cmd_config(args):
 
 
 def _parse_chapters(spec) -> set[int]:
-    """'11' / '3,5' / '2-4' -> chapter numbers (1-based, as `tab plan --json` lists them)."""
+    """'11' / '3,5' / '2-4' -> chapter numbers (1-based, as `tab plan --json` lists them).
+    A wrong selection is an error, never 'the whole book' (that would translate - and pay for - far more)."""
     out: set[int] = set()
     for part in str(spec or "").split(","):
         part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out.update(range(int(a), int(b) + 1))
-        elif part:
-            out.add(int(part))
+        if not part:
+            continue
+        a, _, b = part.partition("-")
+        if not a.strip().isdigit() or (b and not b.strip().isdigit()):
+            raise SystemExit(f"--chapters {spec}: use chapter numbers such as 3, 3,5 or 2-4")
+        lo, hi = int(a), int(b) if b else int(a)
+        if lo < 1 or hi < lo:
+            raise SystemExit(f"--chapters {spec}: '{part}' is not a valid range (write the smaller number first, "
+                             "chapters start at 1)")
+        out.update(range(lo, hi + 1))
+    if spec is not None and str(spec).strip() and not out:
+        raise SystemExit(f"--chapters {spec}: no chapter numbers found")
     return out
+
+
+def _positive_int(text: str) -> int:
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number") from None
+    if v < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return v
 
 
 def _prepare(args, s):
     from .pipeline import estimate, plan_chunks
     from .prepare import prepare_document
-    doc = prepare_document(args.book, s.data.get("extraction", {}))
+    book = Path(args.book)
+    if not book.is_file():
+        raise SystemExit(f"Book file not found: {book}\nCheck the path; put it in quotes if it contains spaces.")
+    try:
+        doc = prepare_document(args.book, s.data.get("extraction", {}))
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"Cannot read {book.name}: {e}") from None
+    except Exception as e:  # noqa: BLE001 - a damaged or locked file must give a clear message
+        raise SystemExit(f"Cannot read {book.name}: the file looks damaged, password/DRM-protected, or is not really a "
+                         f"{book.suffix.lstrip('.').upper() or 'supported'} file ({type(e).__name__}: {str(e)[:120]}).") from None
+    if not doc.blocks:
+        raise SystemExit(f"No text found in {book.name}. If it is a scanned book (pictures of pages), turn on "
+                         "reading with a vision model: tab config explain extraction.ocr")
     chunks = plan_chunks(doc, s.profile()["chunk_chars"])
     sel = _parse_chapters(getattr(args, "chapters", None))
     if sel:
@@ -462,6 +495,10 @@ def cmd_audit(args):
     s = _settings(args)
     db = _ledger(s)
     jid = _resolve_job(db, args.job)
+    errs = config.validate(s, for_run=True)
+    if errs:
+        print("Cannot audit - fix these first:\n" + "\n".join("  - " + e for e in errs), file=sys.stderr)
+        return EXIT_CONFIG
     result = Engine(s, db).audit(jid, args.sample)
     out(args, result, f"Audited {result['sampled']} paragraph(s); {len(result['findings'])} finding(s).")
     return EXIT_OK
@@ -478,6 +515,11 @@ def _role_ai(s, role: str) -> dict | None:
     if not pcfg or not pcfg.get("enabled", True):
         print(f"! roles.{role}: provider '{pid}' is not configured/enabled; skipped", file=sys.stderr)
         return None
+    from .providers import is_local_kind
+    if not is_local_kind(pcfg) and (s.data.get("privacy") or {}).get("cloud_document_transfer") is not True:
+        print(f"! roles.{role}: '{pid}' is an online service and sending book content online is not allowed "
+              "(privacy.cloud_document_transfer); skipped", file=sys.stderr)
+        return None
     return {"provider": make(pid, pcfg), "model": model,
             "timeout": int(s.data.get("orchestration", {}).get("timeout_seconds") or 600)}
 
@@ -491,8 +533,16 @@ def cmd_coverage(args):
     jid = _resolve_job(db, args.job)
     doc = load_document(s.workspace / "jobs" / jid / "document.json") or extract(db.job(jid)["source_path"])
     r = coverage_report(db, jid, doc)
-    out(args, r, f"Extraction: {r['extraction_coverage_percent']}% of {r['source_sentences']} source sentences found "
-                 f"({r['missing_from_extraction']} missing)\n"
+    if r.get("source_problem"):
+        ext_line = (f"Extraction: NOT CHECKED - the original file cannot be read any more ({r['source_problem']}).\n"
+                    "  Put the book back where it was to check this part.")
+    elif r["extraction_coverage_percent"] is None:
+        ext_line = ("Extraction: NOT CHECKED - the original has no sentences of 8 or more words to compare "
+                    "(very short texts cannot be checked this way).")
+    else:
+        ext_line = (f"Extraction: {r['extraction_coverage_percent']}% of {r['source_sentences']} source sentences "
+                    f"found ({r['missing_from_extraction']} missing)")
+    out(args, r, ext_line + "\n"
                  f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
                  f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)")
     bad = r["missing_from_extraction"] or r["untranslated_count"] or r["number_mismatch_count"]
@@ -568,7 +618,7 @@ def build_parser():
     sp.set_defaults(fn=cmd_plan)
     sp = sub.add_parser("start", help="translate a book (or continue a job)")
     sp.add_argument("book", nargs="?")
-    sp.add_argument("--limit", type=int, help="only process the first N chunks (small real test)")
+    sp.add_argument("--limit", type=_positive_int, help="only process the first N chunks (small real test)")
     sp.add_argument("--chapters", help="only these chapters, e.g. 11 or 3,5 or 2-4 (see `tab plan`)")
     sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     sp.add_argument("--export", action="store_true", help="export automatically when everything passed")
@@ -582,7 +632,9 @@ def build_parser():
                         ("review", cmd_review, "show parts that need a human decision")):
         sp = sub.add_parser(name, help=h)
         sp.add_argument("job", nargs="?")
-        sp.add_argument("--limit", type=int)
+        sp.add_argument("--limit", type=_positive_int)
+        if name == "resume":   # resume never asks; accept --yes like `start` so scripts and AIs can use both
+            sp.add_argument("--yes", "-y", action="store_true", help=argparse.SUPPRESS)
         sp.add_argument("--export", action="store_true")
         sp.set_defaults(fn=fn)
     sp = sub.add_parser("audit", help="language audit of a sample of passed paragraphs (reports only)")
@@ -623,9 +675,33 @@ def build_parser():
     sp.set_defaults(fn=cmd_dashboard)
     sp = sub.add_parser("events", help="raw event log of a job")
     sp.add_argument("job", nargs="?")
-    sp.add_argument("--limit", type=int, default=200)
+    sp.add_argument("--limit", type=_positive_int, default=200)
     sp.set_defaults(fn=cmd_events)
     return p
+
+
+_GLOBAL_FLAGS = ("--json", "--no-banner", "--no-color")
+
+
+def _hoist_global_options(argv: list[str]) -> list[str]:
+    """Allow `tab setup --settings x.yaml` as well as `tab --settings x.yaml setup`: people and AIs type both."""
+    front, rest, i = [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            rest.extend(argv[i:])
+            break
+        if a in _GLOBAL_FLAGS:
+            front.append(a)
+        elif a == "--settings" and i + 1 < len(argv):
+            front += [a, argv[i + 1]]
+            i += 1
+        elif a.startswith("--settings="):
+            front.append(a)
+        else:
+            rest.append(a)
+        i += 1
+    return front + rest
 
 
 def main(argv=None) -> int:
@@ -635,7 +711,7 @@ def main(argv=None) -> int:
                 st.reconfigure(encoding="utf-8")
             except (AttributeError, ValueError):
                 pass
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_hoist_global_options(sys.argv[1:] if argv is None else list(argv)))
     if args.no_color:
         os.environ["NO_COLOR"] = "1"
     if not args.json and not args.no_banner and args.cmd in ("setup", "start", "doctor", "dashboard", "resume"):
@@ -645,13 +721,31 @@ def main(argv=None) -> int:
             enabled = True
         show_banner(enabled=enabled, color=not args.no_color, version=__version__)
     try:
-        return int(args.fn(args) or 0)
+        try:
+            return int(args.fn(args) or 0)
+        except Exception as e:  # noqa: BLE001 - a stopped job is a normal state, not a crash
+            from .pipeline import JobBusy, Paused
+            if isinstance(e, JobBusy):
+                print(str(e), file=sys.stderr)
+                return EXIT_PAUSED
+            if isinstance(e, Paused):
+                print(f"The job is stopped ({e}). Continue it with `tab resume`, or check `tab status`.",
+                      file=sys.stderr)
+                return EXIT_PAUSED
+            raise
     except config.ConfigError as e:
         print(f"Settings problem: {e}", file=sys.stderr)
         return EXIT_CONFIG
     except KeyboardInterrupt:
         print("\nStopped. Everything finished so far is saved; continue with `tab resume`.", file=sys.stderr)
         return EXIT_PAUSED
+    except Exception as e:  # noqa: BLE001 - last resort: a clear message; full details with TAB_DEBUG=1
+        if os.environ.get("TAB_DEBUG"):
+            raise
+        print(f"Unexpected error in `tab {args.cmd}`: {type(e).__name__}: {e}\n"
+              "Your work so far is saved. Run the same command with TAB_DEBUG=1 set to see the details, and "
+              "include them when you report the problem.", file=sys.stderr)
+        return EXIT_ERR
 
 
 if __name__ == "__main__":

@@ -437,8 +437,11 @@ blockquote { margin: .5em 0; padding-left: .8em; border-left: 3px solid #ccc; co
 """.strip()
 
 
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def _esc(value: object) -> str:
-    return _html.escape(str(value))
+    return _html.escape(_XML_ILLEGAL.sub(" ", str(value)))
 
 
 def _html_table(text: str) -> str:
@@ -799,7 +802,8 @@ _DOCX_NUMBERING = (
 
 
 def _xml_escape(value: object) -> str:
-    return _html.escape(str(value), quote=True)
+    """Escape for XML, dropping control characters XML 1.0 forbids (a form feed would break the whole DOCX)."""
+    return _html.escape(_XML_ILLEGAL.sub(" ", str(value)), quote=True)
 
 
 def _w_run(

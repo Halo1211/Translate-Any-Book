@@ -81,7 +81,7 @@ def _engine_text(out, min_score: float = 0.5) -> str:
     if isinstance(out, str):
         return out
     if hasattr(out, "txts"):
-        texts = list(getattr(out, "txts") or [])
+        texts = list(out.txts or [])
         scores = list(getattr(out, "scores", None) or [])
         scores += [1.0] * (len(texts) - len(scores))
         return "\n".join(str(t) for t, s in zip(texts, scores) if str(t).strip() and (s or 0) >= min_score)

@@ -13,6 +13,7 @@ isolated temporary working directory, normalized errors and usage when the provi
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -172,13 +173,28 @@ def is_local_kind(pcfg: dict) -> bool:
     if kind in ("fake", "ollama"):
         return _is_loopback(pcfg.get("endpoint") or "http://127.0.0.1:11434")
     if kind == "openai_compatible":
-        return _is_loopback(pcfg.get("endpoint") or "")
+        endpoint = pcfg.get("endpoint") or (OPENAI_PRESETS.get(pcfg.get("preset") or "", ("",))[0])
+        return _is_loopback(endpoint or "")
     return False   # CLI harnesses and hosted APIs send text to a cloud service
 
 
 def _is_loopback(url: str) -> bool:
-    m = re.match(r"https?://([^/:]+|\[[^\]]+\])", url or "")
-    return bool(m and m.group(1) in LOCAL_HOSTS)
+    """http(s)://127.x.x.x, ::1 or localhost (any letter case). Everything else counts as online."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 ENV_ALLOW = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME",
@@ -283,6 +299,12 @@ class CliProvider:
                 extra = sum(([flag, x] for x in local), [])
                 tail = tail[:-1] + extra + tail[-1:]   # codex: before "-" (stdin); opencode: before the message
             stdin = prompt if pv == "stdin" else None
+            if pv == "arg" and os.name == "nt" and Path(argv[0]).suffix.lower() in (".cmd", ".bat"):
+                # cmd.exe re-parses the arguments of .cmd/.bat programs: characters such as & | > in the BOOK TEXT
+                # would run as commands. Never pass book text that way.
+                raise ProviderError("unavailable", f"{self.profile.label} is installed as a .cmd/.bat script, which "
+                                    "cannot safely receive book text as an argument; install its .exe version or set "
+                                    "providers.<name>.executable to the real program")
             if pv == "arg" and len(prompt) > 28000 and os.name == "nt":
                 raise ProviderError("other", "prompt too long for a command-line argument on Windows; lower chunk size")
             t0 = time.monotonic()
@@ -420,11 +442,11 @@ def _http_json(url: str, payload: dict | None, headers: dict, timeout: int, meth
             body = r.read(MAX_OUTPUT)
     except urllib.error.HTTPError as e:
         raise classify_error(f"HTTP {e.code}: {e.read(600).decode('utf-8', 'replace')}") from None
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise ProviderError("network", str(e)) from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:   # incl. timeouts, bad status lines
+        raise ProviderError("network", f"{type(e).__name__}: {e}") from None
     try:
         return json.loads(body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise ProviderError("bad_output", "endpoint did not return JSON") from None
 
 

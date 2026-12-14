@@ -2,7 +2,6 @@ import sys
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from dataclasses import dataclass
-from pathlib import Path
 
 from translate_any_book import config
 from translate_any_book.extraction import Document
@@ -47,7 +46,6 @@ def test_review_cache_avoids_repeat_call(tmp_path):
     _, db, jid, fake, eng = setup(tmp_path)
     chunk = db.chunks(jid)[0]
     eng.process_chunk(jid, chunk)
-    second = "job-second"
     # second job with same source and draft exercises cross-job cache reuse
     doc = Document("Book2", "book.txt", "sha2", "txt", [B("p1", 1, "paragraph", "A plain sentence without any risks.")], [], ["Chapter"])
     jid2 = db.create_job(doc, [{"id": "k1", "chapter": 1, "blocks": chunk["blocks"]}], "id", eng.cfg)

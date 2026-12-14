@@ -102,7 +102,32 @@ def _source_pages(doc):
     pages are not book content).  epub: each xhtml document in zip order.
     """
     path = Path(doc.source_path)
-    if path.suffix.lower() == ".pdf":
+    fmt = (getattr(doc, "format", "") or path.suffix.lstrip(".")).lower()
+    if fmt in ("txt", "md", "markdown"):
+        text = path.read_bytes().decode("utf-8-sig", errors="replace")
+        if fmt != "txt":   # markup is not book text
+            text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)            # images
+            text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)          # links -> their text
+            text = re.sub(r"(?m)^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+", "", text)
+            text = re.sub(r"[*_`|]+", " ", text)
+        yield path.name, None, text
+        return
+    if fmt in ("html", "htm"):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(path.read_bytes(), "html.parser")
+        for tag in soup(["script", "style", "head", "nav"]):
+            tag.decompose()
+        yield path.name, None, soup.get_text("\n")
+        return
+    if fmt == "docx":
+        from xml.etree import ElementTree as ET
+        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        with zipfile.ZipFile(path) as z:
+            root = ET.fromstring(z.read("word/document.xml"))
+        paras = ["".join(t.text or "" for t in p.iter(w + "t")) for p in root.iter(w + "p")]
+        yield path.name, None, "\n".join(paras)
+        return
+    if fmt == "pdf":
         with pymupdf.open(str(path)) as pdf:
             pages = [page.get_text() for page in pdf]
         freq: dict[str, int] = {}
@@ -115,7 +140,7 @@ def _source_pages(doc):
         for i, t in enumerate(pages):
             lines = [line for line in t.split("\n") if line.strip() not in common]
             yield f"page {i + 1}", i + 1, "\n".join(lines)
-    else:
+    elif fmt == "epub":
         from bs4 import BeautifulSoup
         with zipfile.ZipFile(path) as z:
             names = sorted(n for n in z.namelist() if re.search(r"\.x?html?$", n, re.I))
@@ -162,7 +187,12 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
 
     total = found = skipped = 0
     missing = []
-    for where, page, text in _source_pages(doc):
+    source_problem = None
+    try:
+        pages = list(_source_pages(doc))
+    except (OSError, zipfile.BadZipFile, KeyError) as e:   # original moved, deleted or replaced
+        pages, source_problem = [], f"{type(e).__name__}: {e}"
+    for where, page, text in pages:
         if _is_reference_page(text):
             skipped += 1
             continue
@@ -197,10 +227,11 @@ def coverage_report(ledger, job_id, doc, limit: int = 40) -> dict:
                 number_mismatch.append({"block_id": b["id"], "page": b.get("page"), "chunk": c["id"]})
 
     return {
+        "source_problem": source_problem,
         "source_sentences": total,
         "found_in_extraction": found,
         "skipped_reference_pages": skipped,
-        "extraction_coverage_percent": round(100 * found / max(total, 1), 2),
+        "extraction_coverage_percent": round(100 * found / total, 2) if total else None,   # None = not measured
         "missing_from_extraction": len(missing),
         "missing": missing[:limit],
         "blocks_total": blocks_total,

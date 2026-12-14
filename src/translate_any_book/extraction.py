@@ -282,7 +282,15 @@ def _parse_md_items(text: str) -> list[tuple[str, str, int]]:
     return items
 
 
+# a plain-text line on its own that starts a chapter ("Chapter 3", "BAB II", "Part One", "第三章", ...)
+_TXT_CHAPTER = re.compile(
+    r"(?im)(?:\A|(?<=\n\n))[ \t]*((?:chapter|bab|part|bagian|kapitel|cap[ií]tulo|chapitre|capitolo|hoofdstuk|"
+    r"rozdzia[lł]|глава|chương)\b[^\n]{0,70}|第[^\n]{1,6}[章回][^\n]{0,40})[ \t]*(?=\n\s*\n|\Z)")
+
+
 def _extract_txt_md(text: str, path: Path, fmt: str, sha: str) -> Document:
+    if fmt == "txt":   # plain text has no heading markup: chapter lines become chapter headings
+        text = _TXT_CHAPTER.sub(lambda m: "# " + m.group(1).strip(), text.replace("\r\n", "\n"))
     items = _parse_md_items(text)
     builder, first_heading = _build_blocks_with_chapters(items)
     title = first_heading or path.stem

@@ -137,10 +137,34 @@ def load(path: str | Path | None = None, overrides: dict | None = None) -> Setti
     return s
 
 
+def _type_problems(d: dict) -> list[str]:
+    """Values a person may type wrongly. A privacy switch must be a real yes/no: the text 'maybe' would count as yes."""
+    errs = []
+    sec = lambda k: d.get(k) if isinstance(d.get(k), dict) else {}   # noqa: E731
+    for key in ("cloud_document_transfer", "telemetry"):
+        v = sec("privacy").get(key)
+        if v is not None and not isinstance(v, bool):
+            errs.append(f"privacy.{key} must be true or false (got {v!r})")
+    for key in ("max_ai_calls_per_book", "max_usd_per_book"):
+        v = sec("budget").get(key)
+        ok = v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0)
+        if not ok:
+            errs.append(f"budget.{key} must be a positive number, or null for no limit (got {v!r})")
+    for key, low in (("timeout_seconds", 10), ("lease_seconds", 60), ("max_repair_iterations", 0)):
+        v = sec("orchestration").get(key)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):
+            errs.append(f"orchestration.{key} must be a whole number of at least {low} (got {v!r})")
+    for key in ("bilingual", "figures", "layout_fix", "highlight", "visual_check"):
+        v = sec("export").get(key)
+        if v is not None and not isinstance(v, bool):
+            errs.append(f"export.{key} must be true or false (got {v!r})")
+    return errs
+
+
 def validate(s: Settings, *, for_run: bool = False) -> list[str]:
     """Return a list of human-readable problems (empty == valid)."""
     d = s.data
-    errs = []
+    errs = _type_problems(d)
     unknown = set(d) - ALLOWED_TOP
     if unknown:
         errs.append(f"unknown top-level keys: {', '.join(sorted(unknown))}")
@@ -189,12 +213,17 @@ def validate(s: Settings, *, for_run: bool = False) -> list[str]:
         for role in need:
             if not d["roles"].get(role, {}).get("route"):
                 errs.append(f"role '{role}' has no model assigned (run: tab setup)")
-        if not d["privacy"]["cloud_document_transfer"]:
+        if d["privacy"]["cloud_document_transfer"] is not True:
             from .providers import is_local_kind
-            for role in need + ["judge"]:
-                rt = s.route(role)
-                if rt and rt[0] in d["providers"] and not is_local_kind(d["providers"][rt[0]]):
-                    errs.append(f"role '{role}' uses cloud provider '{rt[0]}' but privacy.cloud_document_transfer is false")
+            for role in need + ["judge", "vision", "layout"]:   # vision/layout also receive book pictures/text
+                spec = d["roles"].get(role) or {}
+                # the primary route AND every fallback: a fallback is used exactly when the local tool fails
+                for route in [spec.get("route")] + list(spec.get("fallbacks") or []):
+                    pid = str(route or "").split(":", 1)[0]
+                    if pid and pid in d["providers"] and not is_local_kind(d["providers"][pid]):
+                        kind = "fallback" if route != spec.get("route") else "provider"
+                        errs.append(f"role '{role}' uses cloud {kind} '{pid}' but "
+                                    "privacy.cloud_document_transfer is false")
     return errs
 
 

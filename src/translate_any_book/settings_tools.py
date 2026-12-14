@@ -102,6 +102,11 @@ def set_value(path, dotted_key, raw_value) -> list[str]:
         parsed = yaml.safe_load(raw_value) if isinstance(raw_value, str) else raw_value
     except yaml.YAMLError as exc:
         return [f"Could not read value as YAML: {exc}"]
+    if actual == "export.formats" and isinstance(parsed, str):        # "obsidian" or "docx, pdf"
+        parsed = [f.strip() for f in parsed.split(",") if f.strip()]
+    if actual in ("translation.target_language", "translation.source_language") and isinstance(parsed, str):
+        from .wizard import normalize_language                         # "Indonesian" -> "id"
+        parsed = normalize_language(parsed) or parsed
     try:
         node = current
         bits = actual.split(".")

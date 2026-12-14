@@ -15,10 +15,28 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Review, retry, status, language audit, coverage, merge, and local dashboard commands.
 - CLI adapters and HTTP provider kinds, including local Ollama.
 - Local-by-default document transfer and telemetry settings; explicit cloud-transfer setting.
+- OCR clean-up (model loops and chatter removed and reported) and an opt-in visual layout check (`export.visual_check`).
+- Illustrated getting-started guide with real screenshots, and `python -m translate_any_book` as a fallback command.
+
+### Hardened before the first release
+
+- Privacy: `privacy.cloud_document_transfer` must be a real true/false (text such as "maybe" was read as yes); the
+  vision and layout roles, `tab audit` and export helpers now obey it too.
+- Coverage works for every input format (TXT, Markdown, HTML and DOCX crashed or reported nothing) and says
+  "not checked" when the original file was moved.
+- A crashed or force-closed run can be resumed at once (the job lock used to block it for 15 minutes).
+- A wrong `--chapters` (for example `3-1`) or `--limit 0` no longer translates the whole book.
+- Exports of two books, or two chapter selections, with the same title no longer overwrite each other; the previous
+  export is kept until the new one is complete.
+- Damaged, locked or empty books, a missing book or settings file, and wrong setting values give a clear message.
+- Web dashboard refuses requests for other host names (DNS-rebinding guard).
+- Book text is never passed as an argument to a `.cmd`/`.bat` program on Windows.
+- Plain-text books: chapter lines ("Chapter 3", "Bab 2", ...) are detected.
+- Python 3.10 and 3.11 compatibility (a 3.12-only f-string stopped `tab` from starting).
 
 ### Partial or not included
 
 - Table-repair helpers exist, but PDF wiring is pending.
-- OCR hallucination filtering is partial; OCR cross-checking, figure text recognition, and visual layout review are not included.
+- OCR number cross-checking and figure-text reading exist as tested modules but are not called automatically yet.
 - Sample polishing and section summaries exist as modules, but their CLI or export options are pending.
 - The separate Catatan IPD mode is out of scope.

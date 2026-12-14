@@ -14,7 +14,6 @@ import pymupdf as fitz
 import pytest
 from ebooklib import epub
 
-from translate_any_book import extraction
 from translate_any_book.enrich import (
     audit_emphasis,
     coverage_report,
@@ -25,7 +24,7 @@ from translate_any_book.enrich import (
 from translate_any_book.merge import merge_books
 from translate_any_book.extraction import Block, Document, extract
 from translate_any_book.ledger import Ledger
-from translate_any_book.pipeline import build_book, plan_chunks
+from translate_any_book.pipeline import plan_chunks
 
 
 # --------------------------------------------------------------------------- #

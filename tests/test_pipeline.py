@@ -361,7 +361,7 @@ def test_second_engine_cannot_run_while_lease_is_held(tmp_path, db):
     second = Engine(settings, db)
     assert db.acquire_lease(job_id, first.owner, 60)
     try:
-        with pytest.raises(RuntimeError, match="another TAB process"):
+        with pytest.raises(RuntimeError, match="another TAB window"):
             second.run(job_id)
     finally:
         db.release_lease(job_id, first.owner)

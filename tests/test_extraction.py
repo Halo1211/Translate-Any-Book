@@ -13,8 +13,7 @@ import zipfile
 
 import pytest
 
-from translate_any_book import extraction
-from translate_any_book.extraction import Block, Document, extract
+from translate_any_book.extraction import extract
 
 
 # --------------------------------------------------------------------------- #

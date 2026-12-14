@@ -486,7 +486,19 @@ def _handler_class(ledger, settings, token: str, event_tail: _EventTail):
         def _not_found(self) -> None:
             self._json(404, {"error": "not found"})
 
+        def _local_host(self) -> bool:
+            """DNS-rebinding guard: a page from another site that resolves its name to 127.0.0.1 still sends its
+            own name in the Host header. Only the dashboard's own loopback names are answered."""
+            host = (self.headers.get("Host") or "").strip().lower()
+            name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+            if name in ("127.0.0.1", "localhost", "[::1]"):
+                return True
+            self._json(403, {"error": "forbidden host"})
+            return False
+
         def do_GET(self) -> None:
+            if not self._local_host():
+                return
             path = urlsplit(self.path).path
             if path == "/":
                 html = _html_page(token, logo_path.is_file()).encode("utf-8")
@@ -504,6 +516,8 @@ def _handler_class(ledger, settings, token: str, event_tail: _EventTail):
                 self._not_found()
 
         def do_POST(self) -> None:
+            if not self._local_host():
+                return
             path = urlsplit(self.path).path
             parts = path.split("/")
             if len(parts) != 5 or parts[:3] != ["", "api", "job"]:
