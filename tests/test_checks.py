@@ -232,7 +232,8 @@ def test_url_missing_high():
 
 
 def test_email_missing_high():
-    fs = check("Contact redacted contact for help", "Hubungi kami")
+    address = "@".join(("help", "example.test"))
+    fs = check(f"Contact {address} for help", "Hubungi kami")
     assert any("email" in f["problem"] for f in fs)
 
 

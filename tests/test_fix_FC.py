@@ -115,7 +115,9 @@ def test_fc24_changed_url_host_flagged():
 
 
 def test_fc24_changed_email_flagged():
-    fs = check("Contact redacted contact for help", "Hubungi redacted contact untuk bantuan")
+    source = "@".join(("help", "example.test"))
+    changed = "@".join(("other", "example.test"))
+    fs = check(f"Contact {source} for help", f"Hubungi {changed} untuk bantuan")
     assert any("email" in f["problem"] for f in fs)
 
 

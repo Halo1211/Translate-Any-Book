@@ -116,7 +116,7 @@ def test_budget_cap_holds_with_parallel_workers(tmp_path):
     ({"kind": "ollama", "endpoint": "http://LOCALHOST:11434"}, True),
     ({"kind": "ollama", "endpoint": "http://127.0.0.2:11434"}, True),
     ({"kind": "ollama", "endpoint": "http://localhost.evil.com:11434"}, False),
-    ({"kind": "ollama", "endpoint": "http://redacted contact/"}, False),
+    ({"kind": "ollama", "endpoint": "http://" + "@".join(("localhost", "remote.example")) + "/"}, False),
     ({"kind": "openai_compatible", "endpoint": "https://api.openai.com/v1"}, False),
     ({"kind": "openai_compatible"}, False),
 ])
