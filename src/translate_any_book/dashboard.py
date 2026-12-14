@@ -2,7 +2,7 @@
 
 The dashboard reads job data exclusively from the ledger object supplied by the
 caller.  The web interface is deliberately bound to loopback and uses a
-per-process token for its two state-changing endpoints.
+per-process token for its control endpoint.
 """
 from __future__ import annotations
 
@@ -368,8 +368,11 @@ async function control(job, action, button) {
     const response = await fetch(`/api/job/${encodeURIComponent(job.id)}/${action}`, {
       method: "POST", headers: {"X-TAB-Token": TOKEN}
     });
-    if (!response.ok) throw new Error(`Control request failed (${response.status})`);
+    let data = {};
+    try { data = await response.json(); } catch (error) { /* body may be empty */ }
+    if (!response.ok) throw new Error(data.error || `Control request failed (${response.status})`);
     await refresh(false);
+    if (data.message) status.textContent = data.message;
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -404,7 +407,7 @@ function render(data) {
     card.append(node("p", "", `Findings open (human): ${item.findings_open}`));
 
     const controls = node("div", "controls");
-    for (const [action, label] of [["pause", "Pause"], ["resume-request", "Request resume"]]) {
+    for (const [action, label] of [["pause", "Pause"], ["resume-request", "How to resume"]]) {
       const button = node("button", "", label);
       button.type = "button";
       button.setAttribute("aria-label", `${label}: ${job.title || job.id}`);
@@ -525,8 +528,7 @@ def _handler_class(ledger, settings, token: str, event_tail: _EventTail):
                 return
             job_id = unquote(parts[3])
             action = parts[4]
-            states = {"pause": "pause_requested", "resume-request": "partial"}
-            if not job_id or action not in states:
+            if not job_id or action not in ("pause", "resume-request"):
                 self._not_found()
                 return
 
@@ -534,13 +536,31 @@ def _handler_class(ledger, settings, token: str, event_tail: _EventTail):
             if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("ascii")):
                 self._json(403, {"error": "forbidden"})
                 return
-            if ledger.job(job_id) is None:
+            job = ledger.job(job_id)
+            if job is None:
                 self._not_found()
                 return
+            current = job["state"]
 
-            state = states[action]
-            ledger.set_job_state(job_id, state)
-            self._json(200, {"ok": True, "job_id": job_id, "state": state})
+            if action == "pause":
+                if current not in ("running", "planned", "partial"):
+                    self._json(409, {"error": f"Job is {current}; nothing to pause."})
+                    return
+                ledger.set_job_state(job_id, "pause_requested")
+                self._json(200, {"ok": True, "job_id": job_id, "state": "pause_requested"})
+                return
+
+            # The dashboard has no scheduler, so it cannot restart stopped work. It must not fake a state change
+            # either: that used to turn a finished ('translated') job back into 'partial' and never restarted it.
+            if current == "running":
+                message = "This job is already running."
+            elif current in ("planned", "paused", "pause_requested", "partial", "needs_human"):
+                message = f"Stopped work is restarted from a terminal with: tab resume {job_id}"
+            else:
+                self._json(409, {"error": f"Job is {current}; there is no unfinished work to resume."})
+                return
+            self._json(200, {"ok": True, "job_id": job_id, "state": current,
+                             "resume_command": f"tab resume {job_id}", "message": message})
 
     return DashboardHandler
 

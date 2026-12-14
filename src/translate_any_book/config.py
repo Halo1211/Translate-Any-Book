@@ -88,9 +88,12 @@ class Settings:
         p = PROFILES.get(self.data["translation"]["profile"], PROFILES["balanced"])
         o = self.data["orchestration"]
         q = self.data["quality"]
+        reviewers = q.get("reviewers")
+        if not isinstance(reviewers, int) or isinstance(reviewers, bool) or reviewers not in (1, 2):
+            reviewers = p["reviewers"]     # invalid values are reported by validate(); never crash on them
         return {**p,
                 "max_workers": o.get("max_workers") or p["max_workers"],
-                "reviewers": q.get("reviewers") or p["reviewers"]}
+                "reviewers": reviewers}
 
     def route(self, role: str) -> tuple[str, str] | None:
         r = (self.data["roles"].get(role) or {}).get("route")
@@ -150,6 +153,9 @@ def _type_problems(d: dict) -> list[str]:
         ok = v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0)
         if not ok:
             errs.append(f"budget.{key} must be a positive number, or null for no limit (got {v!r})")
+    v = sec("quality").get("reviewers")
+    if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v not in (1, 2)):
+        errs.append(f"quality.reviewers must be 1 or 2, or null to use the profile (got {v!r})")
     for key, low in (("timeout_seconds", 10), ("lease_seconds", 60), ("max_repair_iterations", 0)):
         v = sec("orchestration").get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < low):

@@ -153,13 +153,22 @@ printf '\n==> Creating the tab command (./tab)\n'
 if [ "$DRY_RUN" -eq 1 ]; then
     printf '[dry-run] Would write ./tab and make it executable\n'
 else
-    cat > "$SCRIPT_DIR/tab" <<'TAB_WRAPPER'
+    if ! cat > "$SCRIPT_DIR/tab" <<'TAB_WRAPPER'
 #!/bin/sh
 # Run Translate Any Book with this folder's private Python environment.
 HERE=$(CDPATH= cd "$(dirname "$0")" && pwd)
 exec "$HERE/.venv/bin/python" -m translate_any_book.cli "$@"
 TAB_WRAPPER
-    chmod +x "$SCRIPT_DIR/tab"
+    then
+        printf '\nERROR: ./tab could not be created in %s.\n' "$SCRIPT_DIR" >&2
+        printf 'Is there a folder named "tab" in this folder? Move or rename it, then run ./install.sh again.\n' >&2
+        exit 1
+    fi
+    if ! chmod +x "$SCRIPT_DIR/tab"; then
+        printf '\nERROR: ./tab was written but could not be made executable.\n' >&2
+        printf 'Check the permissions of %s, then run ./install.sh again.\n' "$SCRIPT_DIR" >&2
+        exit 1
+    fi
     printf 'Created ./tab\n'
 fi
 
