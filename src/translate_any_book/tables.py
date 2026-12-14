@@ -7,8 +7,12 @@ recoverable from the repaired rows/paragraphs.
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 import pymupdf as fitz
@@ -22,6 +26,7 @@ class TableRepairResult:
     paragraphs: dict[str, str] = field(default_factory=dict)
     cell_images: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     reports: list[dict[str, Any]] = field(default_factory=list)
+    suspect: set[str] = field(default_factory=set)
 
 
 def _text(block: Any) -> str:
@@ -227,6 +232,8 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
             rows = _table_rows(block)
             if not rows:
                 continue
+            if len(rows) < 2 or len({_row_width([row]) for row in rows}) > 1 or _row_width(rows) < 2:
+                result.suspect.add(_id(block, i))
             width = _row_width(rows)
             rows = [row + [""] * (width - len(row)) for row in rows]
             for row in rows:
@@ -251,14 +258,20 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
                 words = _words(page, rect)
                 current = result.rows[_id(block, i)]
                 plain = _text(block).replace("\\|", "|").replace("|", " ")
-                if words and (len(current) < 2 or _flatten(current).strip() == plain.strip()):
+                if words:
                     cols = _cluster_columns(words)
                     rebuilt = _rows_from_words(words, cols)
                     heading_matches = rebuilt and current and _tokens(_flatten([rebuilt[0]])) == _tokens(_flatten([current[0]]))
                     combined = [current[0]] + rebuilt[1:] if heading_matches else rebuilt
-                    if combined and _preserves(_text(block), _flatten(combined)):
+                    if combined and _preserves(_text(block), _flatten(combined)) and combined != current:
                         result.rows[_id(block, i)] = combined
                         _report(result, "rebuild_from_word_positions", block, i, "Reconstructed rows using x-position column clusters.")
+                    elif combined and not _preserves(_text(block), _flatten(combined)):
+                        result.suspect.add(_id(block, i))
+                        _report(result, "retain_original_word_guard", block, i,
+                                "Kept the original table grid because rebuilding would lose a word.")
+                    if len(cols) != width:
+                        result.suspect.add(_id(block, i))
                 continue
             if _kind(block) != "paragraph" or len(_text(block)) > 180:
                 continue
@@ -403,6 +416,106 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
     finally:
         if opened is not None:
             opened.close()
+
+
+def review_suspect_tables(document: Any, pdf: str, provider: Any, *, cache_path: str | None = None,
+                          model: str = "default", timeout: int = 600,
+                          provider_id: str = "", cloud_document_transfer: bool = False) -> list[dict[str, Any]]:
+    """Review only structurally suspect PDF tables, with a cached local/approved vision provider."""
+    if provider is None or not pdf:
+        return []
+    import pymupdf as fitz
+    from .providers import parse_json
+    provider_cfg = getattr(provider, "cfg", None)
+    if provider_cfg and not cloud_document_transfer:
+        from .providers import is_local_kind
+        if not is_local_kind(provider_cfg):
+            return [{"rule": "vision_table_review_skipped_privacy", "detail":
+                     "Vision review skipped because the configured route is not local and "
+                     "privacy.cloud_document_transfer is false."}]
+
+    cache: dict[str, Any] = {}
+    if cache_path:
+        try:
+            from pathlib import Path
+            cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+            if not isinstance(cache, dict):
+                cache = {}
+        except (OSError, ValueError):
+            cache = {}
+    reports = []
+    blocks = list(getattr(document, "blocks", []))
+    rows_by_id = getattr(document, "table_repairs", {}) or {}
+    suspect_ids = set(getattr(document, "table_repair_suspects", []) or [])
+    for index, block in enumerate(blocks):
+        bid = _id(block, index)
+        if _kind(block) != "table" or bid not in suspect_ids:
+            continue
+        rect = _bbox(block)
+        page_no = _page(block)
+        if rect is None or page_no is None:
+            reports.append({"rule": "vision_table_review_skipped", "block_id": bid, "page": page_no,
+                            "detail": "No stored table bounds are available for an image review."})
+            continue
+        rows = rows_by_id.get(bid) or _table_rows(block)
+        try:
+            with fitz.open(pdf) as source:
+                if not 1 <= page_no <= source.page_count:
+                    continue
+                page = source[page_no - 1]
+                clip = rect & page.rect
+                if clip.is_empty:
+                    continue
+                image = page.get_pixmap(clip=clip, dpi=150, alpha=False).tobytes("png")
+        except (OSError, ValueError):
+            continue
+        key = hashlib.sha256(
+            image + json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            + f"{provider_id}:{model}".encode("utf-8")
+        ).hexdigest()
+        cache_hit = key in cache
+        provider_failed = False
+        if cache_hit:
+            candidate = cache[key]
+        else:
+            provider_error = []
+
+            def ask(image_png, current_rows):
+                prompt = (
+                    "Read this table image and return only JSON: {\"rows\":[[\"...\"]]}. "
+                    "Repair column/row placement only. Preserve every word. Every number and numeric value "
+                    "must match the image and input exactly; do not infer missing values."
+                )
+                try:
+                    with tempfile.TemporaryDirectory(prefix="tab-table-review-") as temp_dir:
+                        image_path = Path(temp_dir) / "table.png"
+                        image_path.write_bytes(image_png)
+                        result = provider.run(model, prompt, timeout, images=[str(image_path)])
+                        return parse_json(result.text)
+                except Exception as exc:
+                    provider_error.append(exc)
+                    raise
+            candidate = review_table_with_ai(image, rows, ask)
+            provider_failed = bool(provider_error)
+            if not provider_error:
+                cache[key] = candidate
+            if cache_path and not provider_error:
+                from .safeio import atomic_write_json
+                atomic_write_json(cache_path, cache)
+        if candidate is not None:
+            detail = "Accepted cached vision table review; word and number guards passed." if cache_hit else \
+                     "Accepted vision table review; word and number guards passed."
+            rule = "vision_table_review"
+        else:
+            if provider_failed:
+                detail = "Vision route failed; deterministic table text was retained and the failure was not cached."
+                rule = "vision_table_review_failed"
+            else:
+                detail = "Vision review was rejected; deterministic table text was retained."
+                rule = "vision_table_review_rejected"
+        reports.append({"rule": rule, "block_id": bid, "page": page_no, "detail": detail,
+                        "cache_hit": cache_hit})
+    return reports
 
 
 

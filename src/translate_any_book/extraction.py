@@ -31,6 +31,7 @@ class Block:
     text: str        # original text, never altered except whitespace normalisation
     page: int | None  # 1-based PDF page, None for other formats
     level: int = 0   # heading level 1-6, list nesting level, else 0
+    bbox: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -42,6 +43,9 @@ class Document:
     blocks: list[Block]
     warnings: list[str]    # e.g. pages with no text layer -> "page 7: no text layer (OCR needed)"
     chapters: list[str]    # chapter titles, index = chapter-1
+    table_repairs: dict[str, list[list[str]]] | None = None
+    table_repair_reports: list[dict] | None = None
+    table_repair_suspects: list[str] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -832,7 +836,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
             for t_bbox, t_text in page_tables[pno]:
                 raw_blocks.append({"page": pno + 1, "y": t_bbox[1], "x": t_bbox[0], "x1": t_bbox[2],
                                    "w": page_widths[pno], "text": t_text, "kind": "table",
-                                   "is_heading": False, "size": 0.0})
+                                   "is_heading": False, "size": 0.0, "bbox": tuple(t_bbox)})
             for block_bbox, lines_info in pages_blocks[pno]:
                 if any(_inside(block_bbox, t_bbox) for t_bbox, _t in page_tables[pno]):
                     continue                     # this text is a table cell: it is in the table block
@@ -932,6 +936,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                     text=b["text"],
                     page=b["page"],
                     level=1 if b["kind"] == "heading" else 0,
+                    bbox=b.get("bbox"),
                 )
             )
 
