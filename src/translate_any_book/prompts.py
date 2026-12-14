@@ -80,6 +80,8 @@ def review(items, target, medical: bool) -> str:
             f"{lang_label(target)} (draft). Judge words as words of that language (a word that looks English may be "
             "a correct word of the target language). Compare them carefully. Report only real problems: changed meaning, omission, addition, "
             "wrong number/unit/negation/condition, wrong term, untranslated text, broken structure. "
+             "Go through the source sentence by sentence: a source sentence, list item or table cell that is missing "
+             "or cut off in the draft is an omission of severity high. "
             f"{extra}Do not report stylistic preferences.\n" + GUARD + "\n\n" + _payload(items) + "\n\n"
             'Reply with ONE JSON object only: {"reviewed_ids":["<every id>"],"issues":[{"id":"<id>",'
             '"severity":"critical|high|medium|low","problem":"<short evidence>","fix":"<corrected text or '

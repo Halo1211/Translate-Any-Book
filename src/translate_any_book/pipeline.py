@@ -282,6 +282,7 @@ class Engine:
             def should_review(b):
                 if mode == "all": return True
                 if b["id"] in flagged: return True
+                if _fewer_sentences(b["text"], translation.get(b["id"])): return True   # possible omission
                 if mode == "flagged": return False
                 return checks.is_risky(b["text"], src_lang)
             selected = [b for b in chunk["blocks"] if should_review(b)]
@@ -513,6 +514,13 @@ def split_caption(text: str) -> tuple[str, list[str]]:
     parts = [p.strip() for p in (text or "").split("•")]
     head, items = parts[0], [p for p in parts[1:] if p]
     return (head, items) if items else (text, [])
+
+
+def _fewer_sentences(source: str, draft: str | None) -> bool:
+    """True when the draft has fewer sentences than its source: a cheap hint that something may be missing,
+    used to send that part to the AI reviewer even in the economy review modes."""
+    count = lambda t: len([s for s in re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s*", t or "") if s.strip()])
+    return draft is not None and count(draft) < count(source)
 
 
 def _word_counts(text: str) -> Counter:

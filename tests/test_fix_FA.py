@@ -635,3 +635,17 @@ def test_text_guard_counts_translated_words_missing_from_the_notes(tmp_path, db,
     res = export_job(db, job_id, tmp_path / "out", layout_fix=False, highlight=False)
     guard = res["manifest"]["text_guard"]
     assert guard["missing_words"] >= 1 and "berat" in guard["missing_examples"]
+
+
+# ---------------------------------------------------------------------------------------- omissions reach the reviewer
+def test_possible_omission_is_reviewed_even_in_economy_modes():
+    src = "Boil the water. Let it cool. Store it covered."
+    assert pipeline._fewer_sentences(src, "Rebus airnya. Simpan tertutup.")          # one sentence missing
+    assert not pipeline._fewer_sentences(src, "Rebus airnya. Dinginkan. Simpan tertutup.")
+    assert not pipeline._fewer_sentences(src, None)
+
+
+def test_reviewer_prompt_checks_every_sentence():
+    from translate_any_book import prompts
+    text = prompts.review([{"id": "b1", "source": "A. B.", "draft": "A."}], "id", False)
+    assert "sentence by sentence" in text and "omission" in text

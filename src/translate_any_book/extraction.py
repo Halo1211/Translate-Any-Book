@@ -724,6 +724,44 @@ def _reading_order(blocks: list[dict]) -> list[dict]:
     return out
 
 
+def _inside(box, area) -> bool:
+    """True when the centre of *box* lies inside *area* (both x0, y0, x1, y1)."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return area[0] <= cx <= area[2] and area[1] <= cy <= area[3]
+
+
+def _pdf_tables(page) -> list[tuple]:
+    """Ruled tables on a PDF page as (bbox, rows text). A table is used only when every word inside its area is
+    in its cells; otherwise its text stays ordinary paragraphs (nothing may be lost)."""
+    out = []
+    try:
+        found = page.find_tables().tables
+    except Exception:  # noqa: BLE001 - table detection is a bonus, never a reason to fail extraction
+        return out
+    for t in found:
+        try:
+            rows = [[_norm_inline(str(c or "").replace("\n", " ")).replace("|", "\\|") for c in r] for r in t.extract()]
+        except Exception:  # noqa: BLE001
+            continue
+        rows = [r for r in rows if any(c.strip() for c in r)]
+        width = max((len(r) for r in rows), default=0)
+        rows = [r + [""] * (width - len(r)) for r in rows]
+        keep = [c for c in range(width) if any(r[c].strip() for r in rows)]   # drop phantom empty columns
+        rows = [[r[c] for c in keep] for r in rows]
+        if len(rows) < 2 or max(len(r) for r in rows) < 2:
+            continue
+        text = "\n".join(" | ".join(r) for r in rows)
+        bbox = tuple(t.bbox)
+        inside = [w[4] for w in page.get_text("words") if _inside(w[:4], bbox)]
+        cell_words = re.findall(r"[^\W_]+", text.lower())
+        need = re.findall(r"[^\W_]+", " ".join(inside).lower())
+        from collections import Counter
+        if Counter(need) - Counter(cell_words):
+            continue
+        out.append((bbox, text))
+    return out
+
+
 def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
     doc = fitz.open(stream=raw, filetype="pdf")
     try:
@@ -738,6 +776,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         page_heights: dict[int, float] = {}
         # repeated-line candidates: normalised text -> [(page_no, line bbox), ...]
         line_hits: dict[str, list[tuple[int, tuple]]] = {}
+        page_tables: list[list[tuple]] = []      # per page: [(bbox, "a | b\nc | d"), ...]
 
         for pno in range(total_pages):
             page = doc.load_page(pno)
@@ -771,6 +810,7 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
                     blocks_info.append((block.get("bbox"), lines_info))
             page_char_counts.append(char_count)
             pages_blocks.append(blocks_info)
+            page_tables.append(_pdf_tables(page))
 
         for pno in range(total_pages):
             if page_char_counts[pno] < 20:
@@ -789,7 +829,13 @@ def _extract_pdf(raw: bytes, path: Path, sha: str) -> Document:
         removed_repeated: dict[str, int] = {}
         raw_blocks: list[dict] = []
         for pno in range(total_pages):
+            for t_bbox, t_text in page_tables[pno]:
+                raw_blocks.append({"page": pno + 1, "y": t_bbox[1], "x": t_bbox[0], "x1": t_bbox[2],
+                                   "w": page_widths[pno], "text": t_text, "kind": "table",
+                                   "is_heading": False, "size": 0.0})
             for block_bbox, lines_info in pages_blocks[pno]:
+                if any(_inside(block_bbox, t_bbox) for t_bbox, _t in page_tables[pno]):
+                    continue                     # this text is a table cell: it is in the table block
                 is_heading = True
                 max_size = 0.0
                 for _line_bbox, spans_info in lines_info:

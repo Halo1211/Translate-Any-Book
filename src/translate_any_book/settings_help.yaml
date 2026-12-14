@@ -276,8 +276,8 @@
   default: "true"
 
 "quality.review_mode":
-  en: "Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). The medical profile always uses 'all'."
-  id: "Bagian mana yang dibaca AI pemeriksa. 'all' = semua bagian (paling aman). 'risk' = hanya bagian berisi angka, dosis, peringatan, atau yang ditandai pemeriksaan otomatis (hemat kuota). 'flagged' = hanya bagian yang ditandai pemeriksaan otomatis (paling hemat). Profil medical selalu memakai 'all'."
+  en: "Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'."
+  id: "Bagian mana yang dibaca AI pemeriksa. 'all' = semua bagian (paling aman). 'risk' = hanya bagian berisi angka, dosis, peringatan, atau yang ditandai pemeriksaan otomatis (hemat kuota). 'flagged' = hanya bagian yang ditandai pemeriksaan otomatis (paling hemat). Pada 'risk' dan 'flagged', bagian yang terjemahannya punya kalimat lebih sedikit dari aslinya tetap selalu diperiksa. Profil medical selalu memakai 'all'."
   example: "risk"
   default: "all"
 

@@ -86,6 +86,8 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
         elif need and not ocr_ready(ex):
             doc.warnings.append(f"{len(need)} page(s) need OCR: enable extraction.ocr with a local Ollama vision "
                                 "model (tab config explain extraction.ocr)")
+        from .tables import join_page_break_tables
+        doc.warnings.extend(join_page_break_tables(doc))
     return doc
 
 

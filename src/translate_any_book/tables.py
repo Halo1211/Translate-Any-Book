@@ -404,3 +404,41 @@ def repair_tables(document: Any, pdf: str | None = None, *, image_provider: Any 
         if opened is not None:
             opened.close()
 
+
+
+def join_page_break_tables(document: Any) -> list[str]:
+    """Join a table that continues on the next page into one table block (PDF, after extraction).
+
+    Joined only with clear evidence: the continuation is the very next block, on the next page of the same
+    chapter, with the same number of columns. A repeated header row on the new page is dropped once. Every
+    cell word must survive, or nothing is changed. Returns one note per join for the plan's warnings.
+    """
+    blocks = getattr(document, "blocks", None)
+    if not blocks:
+        return []
+    notes: list[str] = []
+    last_page: dict[int, int] = {}      # a joined table ends on the page of its last part
+    i = 0
+    while i < len(blocks) - 1:
+        first, second = blocks[i], blocks[i + 1]
+        end = last_page.get(id(first), _page(first))
+        if (_kind(first) == "table" and _kind(second) == "table"
+                and getattr(first, "chapter", None) == getattr(second, "chapter", None)
+                and end and _page(second) == end + 1):
+            a, b = _table_rows(first), _table_rows(second)
+            if a and b and _row_width(a) == _row_width(b) >= 2:
+                lines = [ln for ln in _text(second).split("\n") if ln.strip()]
+                repeated = _tokens(_flatten([b[0]])) == _tokens(_flatten([a[0]])) and len(lines) > 1
+                merged = _text(first).rstrip("\n") + "\n" + "\n".join(lines[1:] if repeated else lines)
+                expected = _tokens(_text(first)) + _tokens(_text(second))
+                if repeated:
+                    expected -= _tokens(lines[0])
+                if not expected - _tokens(merged):
+                    first.text = merged
+                    last_page[id(first)] = _page(second)
+                    del blocks[i + 1]
+                    notes.append(f"table continued on page {_page(second)} joined with page {end}"
+                                 + (" (repeated header removed)" if repeated else ""))
+                    continue          # the joined table may continue on yet another page
+        i += 1
+    return notes

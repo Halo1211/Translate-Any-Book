@@ -51,7 +51,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 |---|---|---|---|
 | `quality.reviewers` | How many independent reviewers check every part: 1 or 2. Empty = taken from the profile. | `null (from profile)` | `2` |
 | `quality.block_on_unresolved` | If a serious problem cannot be fixed, hold that part for your decision instead of exporting it as finished. | `true` | `true` |
-| `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). The medical profile always uses 'all'. | `all` | `risk` |
+| `quality.review_mode` | Which parts the AI reviewers read. 'all' = every part (safest). 'risk' = only parts with numbers, doses, warnings or problems found by the automatic checks (saves quota). 'flagged' = only parts the automatic checks flagged (cheapest). In 'risk' and 'flagged', a part whose translation has fewer sentences than the original is always reviewed too. The medical profile always uses 'all'. | `all` | `risk` |
 
 ## Who does which job
 
