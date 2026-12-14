@@ -102,16 +102,6 @@ def _starts_with_words(text: str, phrase: str) -> bool:
     return norm(head) == norm(body[:len(head)])
 
 
-def _remove_prefix_once(text: str, phrase: str) -> tuple[str, Counter]:
-    head = phrase.split()
-    pattern = r"^\s*" + r"\s+".join(re.escape(w) for w in head) + r"\s*"
-    match = re.match(pattern, text, re.IGNORECASE)
-    if not match:
-        return text, Counter()
-    removed = _words(text[match.start():match.end()])
-    return text[match.end():], removed
-
-
 def _table_cells(row: str) -> list[str]:
     text = row.strip()
     if text.startswith("|"):
@@ -153,6 +143,9 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
             add("LAY002", i, "empty heading")
 
     # LAY003 - heading glued to its paragraph / phrase repeated at line start.
+    # The first pattern is reported for review only: a paragraph that legitimately
+    # starts with the same words as its heading looks exactly like a glued
+    # duplicate (finding 54), so nothing is deleted automatically.
     glued_paragraphs: set[int] = set()
     for i, line in enumerate(lines):
         if skip[i]:
@@ -167,7 +160,7 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
         if lines[j].lstrip().startswith(("![[", "|", ">")):
             continue
         if _starts_with_words(lines[j], heading):
-            add("LAY003", i, f'paragraph repeats heading "{heading}"')
+            add("LAY003", i, f'paragraph starts like its heading "{heading}" (check for a glued heading)')
             glued_paragraphs.add(j)
     for i, line in enumerate(lines):
         if skip[i] or i in glued_paragraphs or _HEADING.match(line):
@@ -294,30 +287,18 @@ def _fix_lay002(md: str) -> tuple[str, Counter]:
 
 
 def _fix_lay003(md: str) -> tuple[str, Counter]:
+    """Remove a phrase that repeats at the start of one line.
+
+    Only the same-line duplicate ("Abses otak Abses otak akibat ...") has
+    structural evidence.  A paragraph that merely starts with the words of the
+    heading above it is left alone: "Introduction is the process of joining a
+    system." under "# Introduction" is ordinary prose (finding 54).
+    """
     lines = md.split("\n")
     skip = _skip_mask(lines)
     lost: Counter = Counter()
-    glued: set[int] = set()
-    # heading on its own line, paragraph repeating it
     for i, line in enumerate(lines):
-        if skip[i]:
-            continue
-        match = _HEADING.match(line)
-        if not match or not match.group(2).strip():
-            continue
-        heading = match.group(2).strip()
-        j = _next_nonblank(lines, i)
-        if j is None or skip[j] or _HEADING.match(lines[j]):
-            continue
-        if lines[j].lstrip().startswith(("![[", "|", ">")):
-            continue
-        if _starts_with_words(lines[j], heading):
-            lines[j], removed = _remove_prefix_once(lines[j], heading)
-            lost.update(removed)
-            glued.add(j)
-    # phrase repeated at the start of one line ("Abses otak Abses otak akibat ...")
-    for i, line in enumerate(lines):
-        if skip[i] or i in glued or _HEADING.match(line):
+        if skip[i] or _HEADING.match(line):
             continue
         if line.lstrip().startswith(("![[", "|", ">")):
             continue
@@ -434,14 +415,23 @@ def clear_ai_cache() -> None:
 
 
 def _word_guard(old: str, new: str) -> bool:
-    """Legacy guard: identical words, or only a glued duplicate heading removed."""
+    """True only when *new* keeps every word of *old*.
+
+    The one exception has to be proved by the text itself: the deterministic
+    LAY003 fix may remove a phrase repeated at the start of the same line (a
+    glued duplicate heading).  Anything else - a heading that is only repeated
+    at the start of the next paragraph, a malfunctioning model, a prompt
+    injection - is rejected, because an accepted answer is written to the vault.
+    """
     a, b = _words(old), _words(new)
     if a == b:
         return True
     if b - a:
         return False
-    lost = a - b
-    return sum(lost.values()) <= 6 and all(v == 1 for v in lost.values())
+    allowed = _fix_lay003(old)[1]
+    if not allowed:
+        return False
+    return a - b == allowed
 
 
 def _protected_lines(md: str) -> list[str]:

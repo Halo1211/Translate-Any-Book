@@ -173,36 +173,62 @@ def _ocr_blocks(doc: Document, page: int, text: str) -> list[Block]:
     return out
 
 
+def _norm_for_match(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip().casefold()
+
+
 def apply_ocr(doc: Document, results: dict[int, dict]) -> Document:
     """Insert OCR text into ``doc`` for pages that succeeded and are not junk.
 
     The matching ``"page N: no text layer"`` warning is replaced by
     ``"page N: OCR text (verify)"``.  Junk or failed pages are left untouched.
+    Every line the quality filter removed is listed in the warning so a human
+    can check it, and existing blocks whose text the OCR read again are dropped
+    instead of being exported twice.
     """
     pending: dict[int, list[Block]] = {}
     inserted: set[int] = set()
     cleanup_notes: list[str] = []
+    ocr_text: dict[int, str] = {}
     for raw_page, result in results.items():
         page = int(raw_page)
         if not result or result.get("error") or result.get("junk"):
             continue
         from .ocr_quality import clean_ocr
         cleaned, crep = clean_ocr(result.get("text") or "")   # model loops, chatter, symbol runs (reported)
-        if crep.get("removed"):
-            cleanup_notes.append(f"page {page}: OCR clean-up removed {len(crep['removed'])} suspicious line(s)")
+        removed = crep.get("removed") or []
+        if removed:
+            snippets = "; ".join(f'"{entry["text"][:60]}"' for entry in removed[:3])
+            extra = f" (+{len(removed) - 3} more)" if len(removed) > 3 else ""
+            cleanup_notes.append(
+                f"page {page}: OCR clean-up removed {len(removed)} suspicious line(s) "
+                f"for review: {snippets}{extra}"
+            )
         new_blocks = _ocr_blocks(doc, page, cleaned)
         if new_blocks:
             pending[page] = new_blocks
             inserted.add(page)
+            ocr_text[page] = _norm_for_match(cleaned)
 
     blocks: list[Block] = []
+    replaced = 0
     for block in doc.blocks:
         if block.page is not None:
             for page in sorted(p for p in pending if p < block.page):
                 blocks.extend(pending.pop(page))
+            seen = ocr_text.get(block.page)
+            if seen and _norm_for_match(block.text) and _norm_for_match(block.text) in seen:
+                # The OCR read this page's short text layer again: keep the OCR
+                # copy only, so a page number is not translated twice.
+                replaced += 1
+                continue
         blocks.append(block)
     for page in sorted(pending):
         blocks.extend(pending[page])
+    if replaced:
+        cleanup_notes.append(
+            f"OCR replaced {replaced} existing block(s) already present in the OCR text"
+        )
 
     def no_text_layer_page(warning: str) -> int | None:
         m = _NO_TEXT_LAYER.match(warning or "")

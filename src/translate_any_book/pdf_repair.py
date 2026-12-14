@@ -18,6 +18,7 @@ from .extraction import Block, Document
 # Sentence punctuation that means a paragraph is finished.
 END = re.compile(r'[.!?:;)\]"”]\s*$')
 _LOWERCASE_START = re.compile(r"\s*[a-z]")
+_NO_TEXT_LAYER = re.compile(r"^\s*page\s+(\d+)\s*:\s*no text layer", re.IGNORECASE)
 
 # Legacy threshold (rejoin.py): above this share of split paragraphs, review.
 SPLIT_RATIO_THRESHOLD = 0.08
@@ -31,13 +32,43 @@ def _starts_lowercase(text: str) -> bool:
     return bool(_LOWERCASE_START.match(text or ""))
 
 
+def _unresolved_pages(doc: Document) -> set[int]:
+    """Pages that still need OCR: their text is missing, so they cannot be crossed."""
+    pages: set[int] = set()
+    for warning in doc.warnings:
+        match = _NO_TEXT_LAYER.match(warning or "")
+        if match:
+            pages.add(int(match.group(1)))
+    return pages
+
+
+def _adjacent(a: Block, b: Block, unresolved: set[int]) -> bool:
+    """True when *b* may continue *a*: same chapter, no missing page in between.
+
+    Merging across a chapter boundary or over a page that still needs OCR
+    re-attaches text to the wrong place and exports it out of reading order.
+    """
+    if a.chapter != b.chapter:
+        return False
+    if a.page is None or b.page is None:
+        return True
+    low, high = sorted((a.page, b.page))
+    return not any(page in unresolved for page in range(low, high + 1))
+
+
 def split_ratio(doc: Document) -> float:
     """Share of paragraph blocks that end mid-sentence while the next block
-    continues in lowercase (port of the legacy ``rejoin.split_ratio``)."""
+    continues in lowercase (port of the legacy ``rejoin.split_ratio``).
+
+    Only adjacent blocks inside one chapter are counted, so text that is merely
+    cut by a chapter break or an unresolved page is not reported as split and
+    is never joined by :func:`repair`.
+    """
     n = tot = 0
     blocks = doc.blocks
+    unresolved = _unresolved_pages(doc)
     for a, b in zip(blocks, blocks[1:]):
-        if a.kind != "paragraph":
+        if a.kind != "paragraph" or not _adjacent(a, b, unresolved):
             continue
         tot += 1
         if not _ends_sentence(a.text) and _starts_lowercase(b.text):
@@ -59,6 +90,7 @@ def repair(doc: Document) -> tuple[Document, dict]:
     the characters on both sides of the hyphen are letters.
     """
     before = split_ratio(doc)
+    unresolved = _unresolved_pages(doc)
 
     out: list[Block] = []
     merged: list[str] = []
@@ -70,6 +102,7 @@ def repair(doc: Document) -> tuple[Document, dict]:
             prev is not None
             and prev.kind == "paragraph"
             and block.kind == "paragraph"
+            and _adjacent(prev, block, unresolved)
             and not _ends_sentence(prev.text)
             and _starts_lowercase(block.text)
         ):

@@ -115,10 +115,19 @@ _CHATTER = (
     re.compile(r"^\s*(?:the\s+)?following\s+is\s+the\s+(?:extracted\s+|recogni[sz]ed\s+|transcribed\s+|ocr\s+)?"
                r"(?:text|transcription|content|extraction)\b"
                r"(?:\s*(?:from|of)\s+(?:the\s+)?(?:image|page|scan|document|figure))?[:.]?\s*$", re.I),
-    re.compile(r"^\s*i(?:'m| am)\s+(?:sorry|unable|not able)\b.*$", re.I),
+    # Apologies/refusals only when they are clearly about the picture being read
+    # ("I'm sorry, but I can't read this").  Ordinary dialogue that merely starts
+    # with the same words ("I'm sorry, Dave. I cannot come.") is book text.
+    re.compile(r"^\s*i(?:'m| am)\s+(?:sorry|afraid)\b[^.!?]{0,40}?"
+               r"\b(?:can(?:no|')t|am unable|am not able)\b[^.!?]{0,20}?"
+               r"\b(?:read|see|extract|recogni[sz]e|transcribe|access)\b"
+               r"\s+(?:this|it|the\s+(?:image|picture|page|scan|document|text|content|figure))\b.*$",
+               re.I),
     re.compile(r"^\s*(?:as an ai|i am an ai|i'm an ai)\b.*$", re.I),
     re.compile(r"^\s*(?:i|we)\s+(?:can(?:no|')t|am unable to|are unable to)\s+"
-               r"(?:read|see|extract|recogni[sz]e)\b.*$", re.I),
+               r"(?:read|see|extract|recogni[sz]e|access|transcribe)\s+"
+               r"(?:this|it|the\s+(?:image|picture|page|scan|document|text|content|figure))\b.*$",
+               re.I),
     re.compile(r"^\s*below is the (?:extracted |recogni[sz]ed |transcribed )?text\b"
                r"(?:\s*(?:from|of)\s+(?:the\s+)?(?:image|page|scan|document|figure))?[:.]?\s*$", re.I),
 )
@@ -132,6 +141,11 @@ def _is_chatter(line: str) -> bool:
     return any(pattern.match(line) for pattern in _CHATTER)
 
 
+# A row of maths operators ("+ - × ÷ = ≠") carries meaning, an OCR noise run
+# ("~~~~ ~~~", "|||||") does not.
+_MATH_SYMBOLS = re.compile(r"[=<>≤≥≈±×÷√∑∫≠−+\-*/^%]")
+
+
 def _is_junk_symbols(line: str) -> bool:
     """Mostly punctuation/boxes with almost no letter or digit (legacy rule)."""
     if _TABLE_SEPARATOR.match(line):
@@ -140,7 +154,13 @@ def _is_junk_symbols(line: str) -> bool:
     if len(packed) < 6:
         return False
     alnum = sum(1 for char in packed if char.isalnum())
-    return alnum / len(packed) < 0.15
+    if alnum / len(packed) >= 0.15:
+        return False
+    # A short row of operators is a formula line, not a symbol blob.
+    if (len(packed) <= 20 and _MATH_SYMBOLS.search(packed)
+            and not re.search(r"(.)\1{3,}", packed)):
+        return False
+    return True
 
 
 def _is_runaway(line: str) -> bool:
@@ -164,24 +184,27 @@ def _line_reason(line: str) -> str | None:
 
 
 def _drop_loops(items: list[tuple[int, str]], removed: list[dict]) -> list[tuple[int, str]]:
-    """Drop repeated cycles (1..4 lines repeated at least three times), keep one copy.
+    """Drop repeated cycles (1..4 lines repeated many times), keep one copy.
 
     A model stuck in a loop writes the same line or the same two/three lines over
-    and over; the first copy is kept so a real heading is not lost.
+    and over; the first copy is kept so a real heading is not lost.  A single
+    repeated line needs five copies before it is treated as a loop: three equal
+    lines can easily be deliberate book content (three short answers, three
+    "Yes.", a refrain), and deleting them is worse than keeping them.
     """
     out: list[tuple[int, str]] = []
     i = 0
     while i < len(items):
         matched = 0
         for size in (1, 2, 3, 4):
-            if i + 3 * size > len(items):
+            repeats = 5 if size == 1 else 3
+            if i + repeats * size > len(items):
                 continue
             cycle = [_norm_line(items[i + t][1]) for t in range(size)]
             if not all(cycle):
                 continue
-            second = [_norm_line(items[i + size + t][1]) for t in range(size)]
-            third = [_norm_line(items[i + 2 * size + t][1]) for t in range(size)]
-            if second == cycle and third == cycle:
+            if all([_norm_line(items[i + k * size + t][1]) for t in range(size)] == cycle
+                   for k in range(1, repeats)):
                 matched = size
                 break
         if not matched:
