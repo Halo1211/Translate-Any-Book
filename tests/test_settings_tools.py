@@ -70,11 +70,13 @@ def test_explain_covers_defaults():
 def test_book_overrides_and_effective(tmp_path):
     book = tmp_path / "novel.epub"
     override = book.with_name(book.name + ".tab.yaml")
-    override.write_text("translation:\n  target_language: ja\nquality:\n  reviewers: 1\n")
+    override.write_text("translation:\n  target_language: ja\nquality:\n  reviewers: 1\nexport:\n  summary: true\n")
     values = st.book_overrides(book)
     assert values["translation"]["target_language"] == "ja"
+    assert values["export"]["summary"] is True
     merged = st.effective(config.Settings(config.deep_merge(config.DEFAULTS, {}), None), book)
     assert merged.data["translation"]["target_language"] == "ja"
+    assert merged.data["export"]["summary"] is True
     override.write_text("privacy:\n  cloud_document_transfer: true\n")
     try:
         st.book_overrides(book)

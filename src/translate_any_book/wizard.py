@@ -245,6 +245,25 @@ def _print_next_steps() -> None:
         print(line)
 
 
+def _print_ocr_offer(*, ollama_present: bool = False) -> None:
+    """Offer optional local OCR and show copyable, environment-isolated commands."""
+    print()
+    print("Optional scanned-book OCR (all OCR runs locally):")
+    print("  Create an OCR environment and install the optional engines:")
+    if os.name == "nt":
+        print("    python -m venv .venv-ocr")
+        print("    .\\.venv-ocr\\Scripts\\python.exe -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
+    else:
+        print("    python -m venv .venv-ocr")
+        print("    ./.venv-ocr/bin/python -m pip install mineru rapidocr_onnxruntime doclayout-yolo")
+    print("  Optional Ollama vision model:")
+    print("    ollama pull hf.co/sabafallah/DeepSeek-OCR-2-GGUF:Q4_K_M")
+    print("  Then enable OCR with: tab config set extraction.ocr.enabled true")
+    print("  Engine choice: tab config set extraction.ocr.engine auto")
+    if ollama_present:
+        print("  Ollama is installed; its local model can read scanned pages.")
+
+
 def _report(obj: dict) -> None:
     print(json.dumps(obj, indent=2))
 
@@ -511,6 +530,7 @@ def _run_interactive(args, quick: bool) -> int:
                      if isinstance(x, dict) and x.get("installed") and x.get("kind") not in WIZARD_TOOLS})
     if extras:
         print(f"  Also found (this wizard does not set it up): {', '.join(extras)}.")
+    _print_ocr_offer(ollama_present="ollama" in found)
     print()
 
     # 2. target language

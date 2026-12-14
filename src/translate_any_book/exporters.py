@@ -317,10 +317,18 @@ def _md_pipe(text: str) -> str:
     return text.replace("|", "\\|")
 
 
-def _md_table(text: str) -> str:
+def _render_table_rows(rows: list[list[str]], render_spans: bool) -> list[list[str]]:
+    if render_spans:
+        from .tables import render_colspan
+        return render_colspan(rows)
+    return rows
+
+
+def _md_table(text: str, render_spans: bool = True) -> str:
     rows = [_table_cells(row) for row in _table_rows(text)]
     if not rows:
         return ""
+    rows = _render_table_rows(rows, render_spans)
     width = max(1, max(len(row) for row in rows))
     header = rows[0] + [""] * (width - len(rows[0]))
     lines = ["| " + " | ".join(_md_pipe(cell) for cell in header) + " |"]
@@ -338,7 +346,8 @@ def _fence(code: str) -> str:
 
 
 def _md_block(
-    block: dict, index: int, asset_prefix: str, bilingual: bool, wikilinks: bool = False
+    block: dict, index: int, asset_prefix: str, bilingual: bool, wikilinks: bool = False,
+    render_spans: bool = True,
 ) -> str:
     kind = _kind(block)
     text = _text(block)
@@ -347,10 +356,15 @@ def _md_block(
 
     if kind == "heading":
         main = f"{'#' * _level(block)} {text}{marker}"
+    elif kind == "summary":
+        points = text.splitlines()
+        title = points[0] if points else "Summary"
+        body = "\n".join(f"> {line}" for line in points[1:])
+        main = f"> [!summary] {title}\n{body}".rstrip()
     elif kind == "list_item":
         main = f"{'  ' * (_list_level(block) - 1)}- {text}{marker}"
     elif kind == "table":
-        main = _md_table(text) or text
+        main = _md_table(text, render_spans) or text
         if marker:
             main += f"\n\n{marker.strip()}"
     elif kind == "caption":
@@ -369,6 +383,11 @@ def _md_block(
             main = f"![]({asset_prefix}{info[0]}){marker}"
         else:
             main = f"*[image: {text or 'missing'}]*{marker}"
+        if block.get("figure_text"):
+            from .ocr_quality import render_figure_text
+            picture_text = render_figure_text(block["figure_text"])
+            if picture_text:
+                main += "\n\n" + picture_text
     elif kind == "box":
         if int(block.get("level") or 0) == 0:
             main = f"> [!note] {text}{marker}"
@@ -383,7 +402,8 @@ def _md_block(
     return main
 
 
-def _md_chapter(chapter: dict, index: int, asset_prefix: str, bilingual: bool) -> str:
+def _md_chapter(chapter: dict, index: int, asset_prefix: str, bilingual: bool,
+                render_spans: bool = True) -> str:
     parts = [f"## {_chapter_title(chapter, index)}", ""]
     blocks = _blocks(chapter)
     block_index = 0
@@ -400,7 +420,7 @@ def _md_chapter(chapter: dict, index: int, asset_prefix: str, bilingual: bool) -
                 block_index = end
                 parts.append("")
                 continue
-        parts.append(_md_block(block, block_index, asset_prefix, bilingual))
+        parts.append(_md_block(block, block_index, asset_prefix, bilingual, render_spans=render_spans))
         parts.append("")
         block_index += 1
     return "\n".join(parts)
@@ -428,12 +448,13 @@ def _md_box_group(blocks: list[dict], bilingual: bool) -> str:
     return "\n".join(lines)
 
 
-def _markdown_document(book: dict, chapters: list[dict], asset_prefix: str, bilingual: bool) -> str:
+def _markdown_document(book: dict, chapters: list[dict], asset_prefix: str, bilingual: bool,
+                       render_spans: bool = True) -> str:
     parts: list[str] = []
     if _is_draft(book):
         parts += [f"> **{DRAFT_NOTICE}**", ""]
     for index, chapter in enumerate(chapters):
-        parts.append(_md_chapter(chapter, index, asset_prefix, bilingual))
+        parts.append(_md_chapter(chapter, index, asset_prefix, bilingual, render_spans))
     return "\n".join(parts).rstrip() + "\n"
 
 
@@ -449,7 +470,8 @@ def _note_name(chapter: dict, index: int) -> str:
     return _compose_filename("", f"{number:02d} - {title}", "", 80)
 
 
-def _obsidian_note(book: dict, chapter: dict, index: int, asset_prefix: str, bilingual: bool) -> str:
+def _obsidian_note(book: dict, chapter: dict, index: int, asset_prefix: str, bilingual: bool,
+                   render_spans: bool = True) -> str:
     meta = {
         "title": _book_title(book),
         "language": book.get("language") or "id",
@@ -472,14 +494,16 @@ def _obsidian_note(book: dict, chapter: dict, index: int, asset_prefix: str, bil
             parts.append(_md_box_group(blocks[block_index:end], bilingual))
             block_index = end
         else:
-            parts.append(_md_block(block, block_index, asset_prefix, bilingual, wikilinks=True))
+            parts.append(_md_block(block, block_index, asset_prefix, bilingual, wikilinks=True,
+                                   render_spans=render_spans))
             block_index += 1
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
 
 def _export_obsidian(
-    book: dict, out_dir: Path, chapters: list[dict], split: str, bilingual: bool
+    book: dict, out_dir: Path, chapters: list[dict], split: str, bilingual: bool,
+    render_spans: bool = True,
 ) -> list[Path]:
     written: list[Path] = []
     # Obsidian output is always a single vault folder, whatever the split mode:
@@ -527,7 +551,7 @@ def _export_obsidian(
                 _atomic_write(
                     out_dir,
                     note_path,
-                    _obsidian_note(book, item, item_index, "assets/", bilingual),
+                    _obsidian_note(book, item, item_index, "assets/", bilingual, render_spans),
                 )
             )
             for block_index, block in enumerate(_blocks(item)):
@@ -576,10 +600,11 @@ def _esc(value: object) -> str:
     return _html.escape(_XML_ILLEGAL.sub(" ", str(value)))
 
 
-def _html_table(text: str) -> str:
+def _html_table(text: str, render_spans: bool = True) -> str:
     rows = [_table_cells(row) for row in _table_rows(text)]
     if not rows:
         return ""
+    rows = _render_table_rows(rows, render_spans)
     width = max(1, max(len(row) for row in rows))
     header = rows[0] + [""] * (width - len(rows[0]))
     parts = ["<table>", "<thead><tr>"]
@@ -605,7 +630,7 @@ def _html_list_inner(block: dict, index: int, image_src, bilingual: bool) -> str
     return inner
 
 
-def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
+def _html_block(block: dict, index: int, image_src, bilingual: bool, render_spans: bool = True) -> str:
     kind = _kind(block)
     text = _text(block)
     marker = (
@@ -621,7 +646,7 @@ def _html_block(block: dict, index: int, image_src, bilingual: bool) -> str:
     elif kind == "list_item":
         return f"<li>{_html_list_inner(block, index, image_src, bilingual)}</li>"
     elif kind == "table":
-        main = _html_table(text) + marker
+        main = _html_table(text, render_spans) + marker
     elif kind == "caption":
         main = f'<p class="caption">{_esc(text)}{marker}</p>'
     elif kind == "code":
@@ -667,7 +692,7 @@ def _render_list_tree(items: list[tuple[int, str]]) -> str:
     return render(roots)
 
 
-def _html_blocks(blocks: Iterable[dict], image_src, bilingual: bool) -> str:
+def _html_blocks(blocks: Iterable[dict], image_src, bilingual: bool, render_spans: bool = True) -> str:
     parts: list[str] = []
     pending: list[tuple[int, str]] = []
 
@@ -690,23 +715,24 @@ def _html_blocks(blocks: Iterable[dict], image_src, bilingual: bool) -> str:
                        and int(all_blocks[end].get("level") or 0) > 0):
                     members.append((end, all_blocks[end]))
                     end += 1
-                parts.append(_html_box(block, members, image_src, bilingual))
+                parts.append(_html_box(block, members, image_src, bilingual, render_spans))
                 index = end
                 continue
-            parts.append(_html_box(None, [(index, block)], image_src, bilingual))
+            parts.append(_html_box(None, [(index, block)], image_src, bilingual, render_spans))
             index += 1
             continue
         if _kind(block) == "list_item":
             pending.append((_list_level(block), _html_list_inner(block, index, image_src, bilingual)))
         else:
             flush()
-            parts.append(_html_block(block, index, image_src, bilingual))
+            parts.append(_html_block(block, index, image_src, bilingual, render_spans))
         index += 1
     flush()
     return "\n".join(parts)
 
 
-def _html_box(title: dict | None, members: list[tuple[int, dict]], image_src, bilingual: bool) -> str:
+def _html_box(title: dict | None, members: list[tuple[int, dict]], image_src, bilingual: bool,
+              render_spans: bool = True) -> str:
     """Render a title and its level-1 members as one visible HTML/EPUB/PDF box."""
     parts = ['<aside class="box">']
     if title is not None:
@@ -720,18 +746,21 @@ def _html_box(title: dict | None, members: list[tuple[int, dict]], image_src, bi
         if bilingual and source:
             parts.append(f'<blockquote class="source"><em>{_esc(source)}</em></blockquote>')
     for index, member in members:
-        parts.append(f'<div class="box-member">{_html_block(member, index, image_src, bilingual)}</div>')
+        parts.append(
+            f'<div class="box-member">{_html_block(member, index, image_src, bilingual, render_spans)}</div>'
+        )
     parts.append("</aside>")
     return "".join(parts)
 
 
-def _html_document(book: dict, chapters: list[dict], image_src, bilingual: bool) -> str:
+def _html_document(book: dict, chapters: list[dict], image_src, bilingual: bool,
+                   render_spans: bool = True) -> str:
     body: list[str] = []
     if _is_draft(book):
         body.append(f'<div class="draft-notice">{_esc(DRAFT_NOTICE)}</div>')
     for index, chapter in enumerate(chapters):
         body.append(f"<h1>{_esc(_chapter_title(chapter, index))}</h1>")
-        body.append(_html_blocks(_blocks(chapter), image_src, bilingual))
+        body.append(_html_blocks(_blocks(chapter), image_src, bilingual, render_spans))
     return (
         "<!DOCTYPE html>\n"
         f'<html lang="{_esc(book.get("language") or "id")}">\n'
@@ -836,10 +865,11 @@ def _render_pdf(html_text: str, path: Path) -> None:
 
 
 def _export_pdf(
-    book: dict, out_dir: Path, path: Path, chapters: list[dict], bilingual: bool
+    book: dict, out_dir: Path, path: Path, chapters: list[dict], bilingual: bool,
+    render_spans: bool = True,
 ) -> Path:
     path = _ensure_within(out_dir, path)
-    html_text = _pdf_safe_text(_html_document(book, chapters, _data_uri, bilingual))
+    html_text = _pdf_safe_text(_html_document(book, chapters, _data_uri, bilingual, render_spans))
     fd, tmp1 = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".pdf")
     os.close(fd)
     fd, tmp2 = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".pdf")
@@ -871,7 +901,7 @@ def _export_pdf(
 # ---------------------------------------------------------------------------
 
 
-def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
+def _txt_block(block: dict, index: int, bilingual: bool, render_spans: bool = True) -> list[str]:
     kind = _kind(block)
     text = _text(block)
     marker = f" {UNVERIFIED_MARKER}" if _is_unverified(block) else ""
@@ -883,9 +913,10 @@ def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
     elif kind == "list_item":
         lines += [f"{'  ' * (_list_level(block) - 1)}- {text}{marker}"]
     elif kind == "table":
-        rows = _table_rows(text)
+        rows = [_table_cells(row) for row in _table_rows(text)]
+        rows = _render_table_rows(rows, render_spans)
         # Parse escaped cells so TXT shows one column per cell without a stray escape backslash.
-        lines += [" | ".join(_table_cells(row)) for row in rows]
+        lines += [" | ".join(row) for row in rows]
         if marker:
             lines.append(marker.strip())
         if rows:
@@ -916,7 +947,7 @@ def _txt_block(block: dict, index: int, bilingual: bool) -> list[str]:
     return lines
 
 
-def _txt_document(book: dict, chapters: list[dict], bilingual: bool) -> str:
+def _txt_document(book: dict, chapters: list[dict], bilingual: bool, render_spans: bool = True) -> str:
     lines: list[str] = [_book_title(book), "=" * len(_book_title(book)), ""]
     if _is_draft(book):
         lines += [DRAFT_NOTICE, ""]
@@ -941,7 +972,7 @@ def _txt_document(book: dict, chapters: list[dict], bilingual: bool) -> str:
                     continue
                 lines += _txt_box_group(None, [block], bilingual)
             else:
-                lines += _txt_block(block, block_index, bilingual)
+                lines += _txt_block(block, block_index, bilingual, render_spans)
             block_index += 1
     return "\n".join(lines).rstrip() + "\n"
 
@@ -1162,11 +1193,12 @@ def _w_list_paragraph(runs: str, level: int) -> str:
     return f"<w:p>{ppr}{runs}</w:p>"
 
 
-def _w_table(text: str) -> str:
+def _w_table(text: str, render_spans: bool = True) -> str:
     rows = _table_rows(text)
     if not rows:
         return ""
     matrix = [_table_cells(row) for row in rows]
+    matrix = _render_table_rows(matrix, render_spans)
     columns = max(len(row) for row in matrix)
     grid = "".join('<w:gridCol w:w="2400"/>' for _ in range(columns))
     trs: list[str] = []
@@ -1207,7 +1239,7 @@ def _w_image(rel_id: str, image_name: str, cx: int, cy: int, doc_id: int) -> str
 
 
 def _docx_block(block: dict, index: int, media: list[tuple[str, str]], rels: list[tuple[str, str]],
-                bilingual: bool) -> str:
+                bilingual: bool, render_spans: bool = True) -> str:
     kind = _kind(block)
     text = _text(block)
     marker = (
@@ -1236,7 +1268,7 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, str]], rels: lis
     if kind == "code":
         return _w_paragraph(_w_run_multiline(text, mono=True) + marker) + source_xml
     if kind == "table":
-        return _w_table(text) + _w_paragraph(marker) + source_xml
+        return _w_table(text, render_spans) + _w_paragraph(marker) + source_xml
     if kind == "image":
         info = _image_meta(block, index)
         if info is None:
@@ -1256,7 +1288,8 @@ def _docx_block(block: dict, index: int, media: list[tuple[str, str]], rels: lis
     return _w_paragraph(_w_run(text) + marker) + source_xml
 
 
-def _build_docx(book: dict, chapters: list[dict], bilingual: bool, path: Path) -> Path:
+def _build_docx(book: dict, chapters: list[dict], bilingual: bool, path: Path,
+                render_spans: bool = True) -> Path:
     """Write the DOCX straight to *path*; media files are streamed with ZipFile.write (finding 48)."""
     media: list[tuple[str, str]] = []
     image_rels: list[tuple[str, str]] = []
@@ -1269,7 +1302,7 @@ def _build_docx(book: dict, chapters: list[dict], bilingual: bool, path: Path) -
             body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         body.append(_w_paragraph(_w_run(_chapter_title(chapter, chapter_index)), style="Heading1"))
         for block_index, block in enumerate(_blocks(chapter)):
-            body.append(_docx_block(block, block_index, media, image_rels, bilingual))
+            body.append(_docx_block(block, block_index, media, image_rels, bilingual, render_spans))
 
     sect_pr = (
         "<w:sectPr>"
@@ -1364,7 +1397,7 @@ def _build_docx(book: dict, chapters: list[dict], bilingual: bool, path: Path) -
 
 
 def _build_epub(
-    book: dict, chapters: list[dict], path: Path, bilingual: bool
+    book: dict, chapters: list[dict], path: Path, bilingual: bool, render_spans: bool = True
 ) -> None:
     eb = _epub.EpubBook()
     identifier = str(book.get("source_sha256") or "translate-any-book")
@@ -1399,7 +1432,7 @@ def _build_epub(
     items: list[_epub.EpubHtml] = []
     for index, chapter in enumerate(chapters):
         content = f"<h1>{_esc(_chapter_title(chapter, index))}</h1>" + _html_blocks(
-            _blocks(chapter), add_image, bilingual
+            _blocks(chapter), add_image, bilingual, render_spans
         )
         item = _epub.EpubHtml(
             title=_chapter_title(chapter, index),
@@ -1473,6 +1506,7 @@ def export(
     *,
     split: str = "book",
     bilingual: bool = False,
+    render_colspan: bool = True,
 ) -> list[Path]:
     """Export *book* to *out_dir* in each requested format.
 
@@ -1496,7 +1530,7 @@ def export(
     written: list[Path] = []
 
     if "obsidian" in requested:
-        written.extend(_export_obsidian(book, out_dir, chapters, split, bilingual))
+        written.extend(_export_obsidian(book, out_dir, chapters, split, bilingual, render_colspan))
 
     if split == "book":
         groups: list[tuple[dict | None, int, list[dict]]] = [(None, -1, chapters)]
@@ -1526,7 +1560,7 @@ def export(
                             _copy_asset(out_dir, out_dir / "assets", block, block_index)
                 written.append(
                     _atomic_write(
-                        out_dir, path, _markdown_document(book, group, "assets/", bilingual)
+                        out_dir, path, _markdown_document(book, group, "assets/", bilingual, render_colspan)
                     )
                 )
             elif fmt == "html":
@@ -1534,20 +1568,20 @@ def export(
                     _atomic_write(
                         out_dir,
                         path,
-                        _html_document(book, group, _data_uri, bilingual),
+                        _html_document(book, group, _data_uri, bilingual, render_colspan),
                     )
                 )
             elif fmt == "txt":
                 written.append(
-                    _atomic_write(out_dir, path, _txt_document(book, group, bilingual))
+                    _atomic_write(out_dir, path, _txt_document(book, group, bilingual, render_colspan))
                 )
             elif fmt == "pdf":
-                written.append(_export_pdf(book, out_dir, path, group, bilingual))
+                written.append(_export_pdf(book, out_dir, path, group, bilingual, render_colspan))
             elif fmt == "docx":
                 fd, tmp_name = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".docx")
                 os.close(fd)
                 try:
-                    _build_docx(book, group, bilingual, Path(tmp_name))
+                    _build_docx(book, group, bilingual, Path(tmp_name), render_colspan)
                     os.replace(tmp_name, _ensure_within(out_dir, path))
                 finally:
                     try:
@@ -1560,7 +1594,7 @@ def export(
                 fd, tmp_name = tempfile.mkstemp(dir=str(out_dir), prefix=".tmp-", suffix=".epub")
                 os.close(fd)
                 try:
-                    _build_epub(book, group, Path(tmp_name), bilingual)
+                    _build_epub(book, group, Path(tmp_name), bilingual, render_colspan)
                     _validate_epub(Path(tmp_name))
                     os.replace(tmp_name, _ensure_within(out_dir, path))
                 finally:
