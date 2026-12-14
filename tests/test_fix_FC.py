@@ -159,3 +159,12 @@ def test_fc27_repair_prompt_includes_keep_terms_and_glossary():
 def test_fc27_translate_prompt_keeps_them_too():
     p = prompts.translate([], "id", "natural", ["CPR"], {"epinephrine": "adrenalin"})
     assert "CPR" in p and "adrenalin" in p
+
+
+def test_threshold_with_words_between_operator_and_number():
+    # found in a real run: "at least 1 minute" -> "setidaknya selama 1 menit" is correct Indonesian
+    block = {"text": "Boil water for at least 1 minute before drinking.", "kind": "paragraph"}
+    found = checks.check_block(block, "Rebus air setidaknya selama 1 menit sebelum diminum.")
+    assert not [f for f in found if "threshold" in f["problem"]]
+    lost = checks.check_block(block, "Rebus air selama 1 menit sebelum diminum.")
+    assert [f for f in lost if "threshold" in f["problem"]]

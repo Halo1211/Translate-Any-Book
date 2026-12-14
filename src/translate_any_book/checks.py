@@ -171,7 +171,9 @@ def _operator_symbols(text: str, ops: list) -> set[str]:
         pattern = "|".join(a.strip() for a in (op.get("pattern") or "").split("|") if a.strip())
         if not pattern:
             continue
-        rx = _rx(rf"(?:{pattern})\s*\d+(?:[.,]\d+)?")
+        # up to two words may sit between the operator and its number ("setidaknya selama 1 menit",
+        # "at least for 1 minute"): natural phrasing in many languages
+        rx = _rx(rf"(?:{pattern})(?:\s+[^\W\d_]+){{0,2}}\s*\d+(?:[.,]\d+)?")
         if rx and rx.search(low):
             found.add(op.get("symbol"))
     return found
