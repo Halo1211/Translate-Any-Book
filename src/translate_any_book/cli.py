@@ -39,10 +39,18 @@ def _resolve_job(db, ref: str | None):
         raise SystemExit("No jobs yet. Start one with: tab start <book file>")
     if not ref:
         return jobs[0]["id"]
-    for j in jobs:
-        if j["id"] == ref or j["id"].startswith(ref) or (j["title"] or "").lower() == ref.lower():
-            return j["id"]
-    raise SystemExit(f"job '{ref}' not found. Run `tab status` to list jobs.")
+    exact = [j for j in jobs if j["id"] == ref]
+    if exact:
+        return exact[0]["id"]
+    prefixed = [j for j in jobs if j["id"].startswith(ref)]
+    titled = [j for j in jobs if (j["title"] or "").casefold() == ref.casefold()]
+    matches = prefixed + [j for j in titled if j not in prefixed]
+    if len(matches) == 1:
+        return matches[0]["id"]
+    if not matches:
+        raise SystemExit(f"job '{ref}' not found. Run `tab status` to list jobs.")
+    listing = "\n".join(f"  {j['id']}  {j['title'] or ''}".rstrip() for j in matches)
+    raise SystemExit(f"job '{ref}' matches {len(matches)} jobs; use the full job id:\n{listing}")
 
 
 # --------------------------------------------------------------------------------------------- commands
@@ -365,7 +373,11 @@ def cmd_start(args):
         from .pipeline import export_job
         r = export_job(db, job_id, s.workspace / "output")
         print(f"Exported to {r['path']}")
-    return EXIT_OK if st in ("translated", "partial") else EXIT_PAUSED
+    # 'partial' is success only when an explicit --limit deliberately left work for later. A full run that stopped
+    # with chunks pending (provider failures, crash) must not tell scripts or assistants that it is done.
+    finished = st == "translated" or (st == "partial" and res.get("limit_reached")
+                                      and not res.get("errors") and not res.get("stop_reason"))
+    return EXIT_OK if finished else EXIT_PAUSED
 
 
 def _bar(done, total, width=30):
@@ -621,7 +633,8 @@ def cmd_coverage(args):
     out(args, r, ext_line + "\n"
                  f"Translation: {r['translation_coverage_percent']}% of {r['blocks_total']} blocks translated "
                  f"({r['untranslated_count']} untranslated, {r['number_mismatch_count']} with different numbers)")
-    bad = r["missing_from_extraction"] or r["untranslated_count"] or r["number_mismatch_count"]
+    bad = (r.get("source_problem") or r["missing_from_extraction"] or r["untranslated_count"]
+           or r["number_mismatch_count"])
     return EXIT_GATE if bad else EXIT_OK
 
 

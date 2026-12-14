@@ -328,10 +328,12 @@ class Engine:
                                "with `tab pause` and then run `tab resume`.")
         self.db.set_job_state(job_id, "running", owner=self.owner)
         stop_reason = None
+        errors = 0
         try:
-            todo = self.db.chunks(job_id, ("pending", "translated", "reviewing", "repairing"))
-            if limit is not None:
-                todo = todo[:max(0, limit)]
+            todo_all = self.db.chunks(job_id, ("pending", "translated", "reviewing", "repairing"))
+            # A limit that leaves work behind is a deliberate small test; a full run ending partial is unfinished work.
+            limit_reached = limit is not None and len(todo_all) > max(0, limit)
+            todo = todo_all[:max(0, limit)] if limit is not None else todo_all
             self._lease = (job_id, lease)          # renewed before every AI call (see _budget_gate)
             with ThreadPoolExecutor(max_workers=self.prof["max_workers"]) as ex:
                 futs = {}
@@ -341,6 +343,8 @@ class Engine:
                     for f in as_completed(futs):
                         r = f.result()
                         self.db.renew_lease(job_id, self.owner, lease)
+                        if r == "error":
+                            errors += 1
                         if isinstance(r, Paused) and not stop_reason:
                             stop_reason = str(r)
                             self._stop.set()
@@ -365,7 +369,8 @@ class Engine:
             self.db.set_job_state(job_id, "needs_human", blocked=counts["blocked"])
         else:
             self.db.set_job_state(job_id, "partial", counts=counts)
-        return {"counts": counts, "stop_reason": stop_reason, "usage": self.db.usage_totals(job_id)}
+        return {"counts": counts, "stop_reason": stop_reason, "errors": errors,
+                "limit_reached": limit_reached, "usage": self.db.usage_totals(job_id)}
 
     def _safe_chunk(self, job_id, c):
         if self._stop.is_set():

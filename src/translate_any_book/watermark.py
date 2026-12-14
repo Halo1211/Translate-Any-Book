@@ -36,20 +36,26 @@ def find_watermarks(blocks, *, min_pages: int = 3, min_fraction: float = 0.3, ex
     """Return {normalised line: number of pages} for stamp-like lines repeated on many pages.
 
     A line counts only if it (a) looks like a stamp and repeats on >= min_pages pages and >= min_fraction of
-    pages with text, or (b) matches a user-supplied extra pattern (any number of pages)."""
+    pages with text, or (b) matches a user-supplied extra pattern (any number of pages).
+    User patterns run against the actual line (they may contain dates or \\d), not against the digit-normalised
+    form; the normalised line stays the grouping key so all variants of one stamp are removed together."""
     extra = [re.compile(p, re.I) for p in extra_patterns]
     pages_per_line: dict[str, set] = defaultdict(set)
+    user_hits: set[str] = set()
     pages = set()
     for b in blocks:
         page = b.page if b.page is not None else b.chapter
         pages.add(page)
         for line in b.text.splitlines():
             if line.strip():
-                pages_per_line[_norm(line)].add(page)
+                key = _norm(line)
+                pages_per_line[key].add(page)
+                if any(p.search(line.strip()) or p.search(key) for p in extra):
+                    user_hits.add(key)
     total = max(1, len(pages))
     found = {}
     for norm, pg in pages_per_line.items():
-        if any(p.search(norm) for p in extra):
+        if norm in user_hits:
             found[norm] = len(pg)
         elif looks_like_stamp(norm) and len(pg) >= min_pages and len(pg) / total >= min_fraction:
             found[norm] = len(pg)

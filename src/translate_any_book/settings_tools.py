@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 import shutil
@@ -10,6 +11,8 @@ import shutil
 import yaml
 
 from . import config
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")     # the NAME of an environment variable, never the key itself
 
 
 def _flatten(data, prefix=""):
@@ -74,7 +77,8 @@ def _save(path, data, backup=True):
 def set_value(path, dotted_key, raw_value) -> list[str]:
     key = dotted_key
     leaf = key.split(".")[-1].lower()
-    if any(word in leaf for word in ("api_key", "token", "password", "secret")):
+    env_name_key = leaf == "api_key_env"       # this field holds a variable NAME, not a secret
+    if not env_name_key and any(word in leaf for word in ("api_key", "token", "password", "secret")):
         return [f"{key}: secrets cannot be saved in settings; use an environment variable name with api_key_env."]
     current = _read(path)
     actual = key
@@ -82,7 +86,13 @@ def set_value(path, dotted_key, raw_value) -> list[str]:
         _, pid, field = key.split(".")
         if field not in {"kind", "enabled", "endpoint", "api_key_env", "preset", "executable"}:
             return [f"Unknown setting '{key}'."]
-        current.setdefault("providers", {}).setdefault(pid, {})
+        entry = current.setdefault("providers", {}).setdefault(pid, {})
+        if field == "api_key_env" and "kind" not in entry:
+            # a known OpenAI-compatible service (e.g. openrouter) is usable with this one command
+            from .providers import OPENAI_PRESETS
+            if pid in OPENAI_PRESETS:
+                entry.update(kind="openai_compatible", preset=pid)
+                entry.setdefault("enabled", True)
     else:
         parts = key.split(".")
         probe = current
@@ -107,6 +117,10 @@ def set_value(path, dotted_key, raw_value) -> list[str]:
     if actual in ("translation.target_language", "translation.source_language") and isinstance(parsed, str):
         from .wizard import normalize_language                         # "Indonesian" -> "id"
         parsed = normalize_language(parsed) or parsed
+    if actual.endswith(".api_key_env"):
+        if not isinstance(parsed, str) or not _ENV_NAME.fullmatch(parsed):
+            return [f"{key}: api_key_env must be the NAME of an environment variable (letters, digits and _, "
+                    "not starting with a digit), for example OPENROUTER_API_KEY."]
     try:
         node = current
         bits = actual.split(".")
@@ -140,9 +154,9 @@ def undo(path):
 
 
 PRESETS = {
-    "free": {"routes": {"translator": "opencode:opencode/subq-savant-1.4-free", "reviewer_1": "opencode:opencode/deepseek-v4.1-flash-free", "reviewer_2": None, "judge": None}, "profile": "economy"},
-    "cheap": {"routes": {"translator": "codex:gpt-6-luna", "reviewer_1": "opencode:opencode/deepseek-v4.1-flash-free"}, "profile": "balanced"},
-    "quality": {"routes": {"translator": "claude_code:claude-sonnet-5-5", "reviewer_1": "codex:default", "reviewer_2": "opencode:opencode/deepseek-v4.1-flash-free", "judge": "claude_code:claude-opus-5-5"}, "profile": "balanced"},
+    "free": {"routes": {"translator": "opencode:opencode/subq-savant-1.4-free", "reviewer_1": "opencode:opencode/deepseek-v4.1-flash-free", "reviewer_2": None, "judge": None}, "profile": "economy", "reviewers": 1},
+    "cheap": {"routes": {"translator": "codex:gpt-6-luna", "reviewer_1": "opencode:opencode/deepseek-v4.1-flash-free", "reviewer_2": None, "judge": None}, "profile": "balanced", "reviewers": 1},
+    "quality": {"routes": {"translator": "claude_code:claude-sonnet-5-5", "reviewer_1": "codex:default", "reviewer_2": "opencode:opencode/deepseek-v4.1-flash-free", "judge": "claude_code:claude-opus-5-5"}, "profile": "balanced", "reviewers": 2},
 }
 
 
@@ -168,6 +182,7 @@ def apply_preset(path, name, detected: list[dict] | None = None):
         data["providers"].setdefault("ollama", {}).update({"kind": "ollama", "enabled": True, "endpoint": "http://127.0.0.1:11434"})
         data["privacy"]["cloud_document_transfer"] = False
         data["translation"]["profile"] = "local_gpu"
+        data["quality"]["reviewers"] = 1          # only one local reviewer is assigned above
         needed = {"ollama"}
     elif name == "medical":
         data["translation"].update(profile="medical", mode="academic")
@@ -176,6 +191,7 @@ def apply_preset(path, name, detected: list[dict] | None = None):
     else:
         preset = PRESETS[name]
         data["translation"]["profile"] = preset["profile"]
+        data["quality"]["reviewers"] = preset["reviewers"]     # the preset owns the reviewer count
         for role, route in preset["routes"].items():
             data["roles"][role] = {"route": route, "fallbacks": []}
             if route:

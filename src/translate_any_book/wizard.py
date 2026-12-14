@@ -514,11 +514,22 @@ def _run_interactive(args, quick: bool) -> int:
     print()
 
     # 2. target language
+    # An explicit --target that is not a language is an error, never silently replaced by the default: quick mode
+    # does not ask the language question, so a typo would otherwise translate (and pay) into the wrong language.
+    target_flag = _arg(args, "target")
+    flag_target = None
+    if target_flag:
+        flag_target = normalize_language(target_flag)
+        if flag_target is None:
+            print(f"--target '{target_flag}' is not a language name or code (for example: id, Indonesian, ja).",
+                  file=sys.stderr)
+            print("Nothing was saved. Run \"tab setup\" again with a language such as --target id.", file=sys.stderr)
+            return EXIT_CONFIG
     if quick:
-        target = normalize_language(_arg(args, "target")) or DEFAULT_TARGET
+        target = flag_target or DEFAULT_TARGET
     else:
         current = d["translation"].get("target_language")
-        default = normalize_language(_arg(args, "target")) or normalize_language(current) or DEFAULT_TARGET
+        default = flag_target or normalize_language(current) or DEFAULT_TARGET
         print("Which language should the book be translated into?")
         print("Type a language (for example: Indonesian, Japanese, Spanish) or a short language code "
               "(for example: id, ja, es).")
