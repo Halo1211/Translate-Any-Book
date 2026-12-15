@@ -2,6 +2,13 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.4]
+
+- Configure models by role, target language, local OCR and the output folder using `tab setup --menu`.
+- Check local OCR before starting scanned or mixed PDF jobs. Text PDFs still work without OCR.
+- Improve EPUB export fidelity, including image placement and captions.
+- Keep Indonesian as the default. Verify accented Spanish text and Japanese characters in Markdown and PDF exports.
+
 ## [0.1.3]
 
 - Pick an installed Ollama model by number in the short setup.
