@@ -141,6 +141,35 @@ def test_auto_shows_how_to_open_the_result_after_export(tmp_path, capsys):
     assert "Opening " in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("name", "code", "text"), [
+    ("English", "en", "The garden is ready for the spring flowers."),
+    ("Español", "es", "El pingüino miró las flores amarillas y después volvió al jardín."),
+    ("日本語", "ja", "庭に咲いた花を見ながら、静かに朝を迎えました。"),
+])
+def test_target_language_survives_cli_markdown_and_pdf(tmp_path, capsys, name, code, text):
+    import pymupdf
+
+    write_cli_settings(tmp_path, lang=name)
+    path = tmp_path / "s.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["export"] = {"directory": "results", "formats": ["markdown", "pdf", "html"]}
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    book = tmp_path / "sample.txt"
+    book.write_text(text, encoding="utf-8")
+
+    assert config.load(path).data["translation"]["target_language"] == code
+    assert run_tab(tmp_path, "--json", "auto", str(book), "--yes") == cli.EXIT_OK
+    export = json.loads(capsys.readouterr().out)["export"]
+    folder = Path(export["path"])
+    assert folder.parent == tmp_path / "results"
+    formats = folder / "formats"
+    assert text in next(formats.glob("*.md")).read_text(encoding="utf-8")
+    assert f'lang="{code}"' in next(formats.glob("*.html")).read_text(encoding="utf-8")
+    with pymupdf.open(next(formats.glob("*.pdf"))) as pdf:
+        flags = pymupdf.TEXTFLAGS_TEXT & ~pymupdf.TEXT_PRESERVE_LIGATURES
+        assert text in " ".join(page.get_text(flags=flags) for page in pdf)
+
+
 def test_auto_requires_confirmation_before_starting_an_unattended_run(tmp_path, monkeypatch, capsys):
     write_cli_settings(tmp_path)
     book = tmp_path / "sample.txt"
@@ -257,6 +286,20 @@ def test_finding_3_output_file_of_a_failed_process_is_not_accepted(monkeypatch):
     with pytest.raises(ProviderError) as e:
         CliProvider("p", {"kind": "codex"}).run("m", "prompt", 5)
     assert e.value.kind == "quota"
+
+
+def test_opencode_reports_content_filter_without_including_partial_output(monkeypatch):
+    monkeypatch.setattr("translate_any_book.providers.resolve_exe", lambda *_args, **_kwargs: ["fake-cli"])
+    events = "\n".join(json.dumps(event) for event in [
+        {"type": "text", "part": {"text": "partial output"}},
+        {"type": "step_finish", "part": {"reason": "content-filter"}},
+    ])
+    monkeypatch.setattr("translate_any_book.providers.subprocess.run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, events, ""))
+    with pytest.raises(ProviderError) as error:
+        CliProvider("p", {"kind": "opencode"}).run("provider/model", "synthetic input", 5)
+    assert error.value.kind == "content_filter"
+    assert "partial output" not in str(error.value)
 
 
 # ----------------------------------------------------------------------------------------- 4 (high)
@@ -460,7 +503,7 @@ def test_finding_7_plan_never_ocrs_and_start_asks_before_ocr(tmp_path, monkeypat
     assert run_tab(tmp_path, "plan", str(book)) == cli.EXIT_OK
     out = capsys.readouterr().out
     assert fake_ocr == []                                    # planning promised no AI calls
-    assert "vision model" in out
+    assert "need OCR" in out
 
     assert run_tab(tmp_path, "start", str(book)) == cli.EXIT_PAUSED
     assert fake_ocr == []                                    # no OCR before the user confirms
@@ -501,6 +544,54 @@ def test_finding_7_a_fully_scanned_book_is_read_once_after_confirmation(tmp_path
 
 
 # ---------------------------------------------------------------------------------------- 8 (medium)
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("ready", [False, True])
+def test_auto_requires_complete_ocr_before_creating_a_job(tmp_path, monkeypatch, capsys, mixed, ready):
+    import pymupdf
+
+    monkeypatch.chdir(tmp_path)
+    write_cli_settings(tmp_path)
+    settings_path = tmp_path / "s.yaml"
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    settings["extraction"] = {"ocr": {"enabled": True, "engine": "rapidocr"}}
+    settings_path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    book = tmp_path / "sample.pdf"
+    with pymupdf.open() as pdf, pymupdf.open() as source:
+        source_page = source.new_page()
+        source_page.insert_text((72, 100), "This sentence is visible only in the scanned image.")
+        scan = source_page.get_pixmap()
+        pdf.new_page().insert_image(source_page.rect, pixmap=scan)
+        if mixed:
+            pdf.new_page().insert_text((72, 100), "This sentence comes from the searchable text layer.")
+            pdf.new_page().insert_image(source_page.rect, pixmap=scan)
+        pdf.save(book)
+
+    calls = []
+
+    def read_pages(_path, pages, cfg):
+        calls.extend(pages)
+        assert cfg["require_selected_engine"]
+        results = {1: {"text": "This sentence is visible only in the scanned image."}} if ready else {}
+        warnings = [] if ready else ["RapidOCR needs its local models, dictionary and ONNX Runtime"]
+        return results, {"engine": "rapidocr", "warnings": warnings}
+
+    monkeypatch.setattr("translate_any_book.ocr_engines.run_ocr", read_pages)
+    assert run_tab(tmp_path, "auto", str(book), "--yes") == (
+        cli.EXIT_CONFIG if mixed or not ready else cli.EXIT_OK
+    )
+    assert calls == ([1, 3] if mixed else [1])
+    errors = capsys.readouterr().err
+    ledger = Ledger(tmp_path / "ws" / "state" / "tab.sqlite3")
+    try:
+        jobs = ledger.jobs()
+        if mixed or not ready:
+            assert jobs == [] and "No job was started" in errors
+        else:
+            assert len(jobs) == 1
+    finally:
+        ledger.close()
+
+
 def test_finding_8_failed_final_rename_restores_the_previous_export(tmp_path, db, monkeypatch):
     settings = engine_settings(tmp_path)
     job_id, _ = make_job(db, settings, [Block("b1", 1, "paragraph", "A simple source sentence.", None)])
@@ -629,6 +720,23 @@ def test_finding_42_obsidian_export_keeps_the_original_when_bilingual(tmp_path, 
 
 
 # ---------------------------------------------------------------------------------------- 43 (medium)
+def test_obsidian_keeps_a_figure_anchored_to_another_figures_caption(tmp_path, db, fake_assets):
+    blocks = [Block("b1", 1, "paragraph", "See both diagrams.", None, 1),
+              Block("b2", 1, "caption", "Figure 1. First diagram.", None, 1),
+              Block("b3", 1, "caption", "Figure 2. Second diagram.", None, 1)]
+    jid, _ = job_with(db, tmp_path, blocks, {b.id: b.text for b in blocks}, name="book.pdf", fmt="pdf")
+    fake_assets["assets"] = [
+        {"id": "fig1", "file": "fig1.png", "anchor_block_id": "b1", "caption_block_id": "b2",
+         "chapter": 1, "page": 1},
+        {"id": "fig2", "file": "fig2.png", "anchor_block_id": "b2", "caption_block_id": "b3",
+         "chapter": 1, "page": 1},
+    ]
+    written = export_job(db, jid, tmp_path / "out", document=object(), layout_fix=False, highlight=False)
+    note = (Path(written["path"]) / "001.md").read_text(encoding="utf-8")
+    assert note.index("![[assets/fig1.png]]") < note.index("![[assets/fig2.png]]")
+    assert note.count("Figure 2. Second diagram.") == 1
+
+
 def test_finding_43_obsidian_code_block_uses_the_translation(tmp_path, db):
     jid, _ = job_with(db, tmp_path, [Block("b1", 1, "code", "ORIGINAL-CODE", None, 1)],
                       {"b1": "KODE-TERJEMAHAN"})

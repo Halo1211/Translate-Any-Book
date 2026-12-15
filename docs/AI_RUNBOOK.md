@@ -19,7 +19,7 @@ Add `--json` to any command (for example `tab --json status`) for machine-readab
 
 1. Identify the user's operating system and the TAB project folder. On Windows, use `install.bat` or `install.ps1`; on Linux or macOS, use `install.sh`. Installers keep a Python environment beside the project. If Python is missing, explain the installer message rather than guessing.
 2. Run `tab doctor`. Explain any missing tools or invalid settings. Do not claim an AI tool is present unless doctor reports it.
-3. For a first-time user at the keyboard, use `tab setup --easy`. It asks for a language and one installed AI tool. If Ollama lists multiple local models, choose by number. Use `tab setup` to choose separate models or a usage limit. Do not silently choose a paid or cloud provider.
+3. For a first-time user at the keyboard, use `tab setup --menu`. It shows detected tools and lets the user choose models for translation, review, pictures and layout by number. Set the target language, local OCR and output folder in the same menu. Use `tab setup --easy` for one guided tool or `tab setup` for a usage limit.
 4. Before a cloud service receives book text, explain that the text is sent to that provider and ask for explicit permission. Free online models may store prompts or use them to improve services. Never set `privacy.cloud_document_transfer` to true without the user's explicit yes.
 5. Review the intended models and roles with the user. A model label alone does not establish quality, privacy, or price. `tab models` may list available model IDs.
 6. If the user plans to translate scanned PDFs, offer local OCR during setup. Use `tab doctor` to identify candidates and follow the installation guide for model files. MinerU and DocLayout-YOLO use `.venv-ocr`. RapidOCR Latin uses TAB's Python environment. DeepSeek-OCR-2 uses a local Ollama server. Enable OCR after the selected engine and its weights are ready. [Local OCR setup](INSTALL.md#optional-local-ocr-and-layout-tools)
@@ -31,6 +31,10 @@ and checks coverage using the current settings. Use `--yes` only after the user 
 approved book brief when available. Analysis and approval of a new brief are separate steps.
 
 First run `tab plan "My Book.pdf"` (file name in the `books` folder, or a full path). Planning reads and estimates the book but makes no AI calls. Show the user the title, chapter count, warnings, chunk estimate, and approximate AI call range. Ask them to confirm that the plan and privacy choices are acceptable.
+
+If the plan detects scanned pages, finish local OCR setup before starting. TAB reads those pages during
+extraction and creates the job only when every required page has readable output. A PDF with enough searchable
+text can proceed without OCR. Layout and crop checks happen during export.
 
 Then offer the book analysis: `tab analyze "My Book.pdf"` makes ONE AI request with a sample of the book (the same privacy rules apply). Show the proposed field, style rules and terms, let the user correct `profile.yaml`, and only run `tab analyze "My Book.pdf" --approve` after the user agrees. Never approve it for them.
 

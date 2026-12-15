@@ -131,8 +131,8 @@ def inspect_engines(*, hardware: dict | None = None, config: dict | None = None)
         "ollama": {"installed": bool(shutil.which("ollama")) or ollama_ok, "running": ollama_ok,
                    "model_present": model_present, "models": models, "vision_models": vision_models,
                    "gpu_gb": gpu_gb, "available": ollama_ok and model_present},
-        "rapidocr": {**rapid_info, "installed": rapid_info["installed"], "model_present": None,
-                     "gpu_gb": gpu_gb, "available": rapid_info["installed"],
+        "rapidocr": {**rapid_info, "gpu_gb": gpu_gb,
+                     "available": rapid_info.get("model_present", rapid_info["installed"]),
                      "setup_command": rapidocr_setup_command()},
         "gpu_gb": gpu_gb,
     }
@@ -155,7 +155,7 @@ def recommend_engine(*, hardware: dict | None = None, status: dict | None = None
         return {"engine": "mineru", "reason": f"GPU has {gpu_gb:g} GB and MinerU is installed"}
     if ollama.get("available") or ollama.get("model_present"):
         return {"engine": "ollama", "reason": "a local Ollama OCR vision model is available"}
-    if rapid.get("available") or rapid.get("installed"):
+    if rapid.get("available", rapid.get("installed")):
         return {"engine": "rapidocr", "reason": "RapidOCR is installed; no local vision model is available"}
     return {"engine": "none", "reason": "no local OCR engine is installed"}
 
@@ -459,7 +459,8 @@ def run_ocr(pdf_path, pages: list[int], cfg: dict | None = None, *, hardware: di
     Returns ``(page_results, report)``.  The report always names the selected
     engine and why; errors are warnings and never erase other page results.
     """
-    return _run_ocr(pdf_path, pages, cfg or {}, hardware, allow_fallback=True)
+    cfg = cfg or {}
+    return _run_ocr(pdf_path, pages, cfg, hardware, allow_fallback=not cfg.get("require_selected_engine"))
 
 
 def _run_ocr(pdf_path, pages: list[int], cfg: dict, hardware, *, allow_fallback: bool):
@@ -476,6 +477,7 @@ def _run_ocr(pdf_path, pages: list[int], cfg: dict, hardware, *, allow_fallback:
         recommendation = {"engine": "ollama", "reason": "a local Ollama model is configured"}
     report = {"requested": requested, "engine": engine, "reason": recommendation["reason"], "warnings": []}
     if engine == "none":
+        report["warnings"].append("No local OCR engine is ready. Install an engine and its models.")
         return {}, report
     results = {}
     failure = None
@@ -497,6 +499,8 @@ def _run_ocr(pdf_path, pages: list[int], cfg: dict, hardware, *, allow_fallback:
         else:
             if not status["rapidocr"]["installed"]:
                 failure = "RapidOCR is not installed"
+            elif cfg.get("require_selected_engine") and not status["rapidocr"].get("available"):
+                failure = "RapidOCR needs its local models, dictionary and ONNX Runtime"
             else:
                 results = _rapidocr_pages(
                     pdf_path, pages, int(cfg.get("dpi", 200)),

@@ -8,8 +8,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from translate_any_book import cli, config
 from translate_any_book.ledger import Ledger
-from translate_any_book.pipeline import export_job, plan_chunks
+from translate_any_book.pipeline import _retain_unproven_assets, export_job, plan_chunks
 from translate_any_book.prepare import prepare_document, save_document
+
+
+def test_crop_duplicate_requires_matching_bytes_and_placement(tmp_path):
+    (tmp_path / "original.png").write_bytes(b"image")
+    (tmp_path / "different.png").write_bytes(b"different image")
+    original = {"id": "original", "file": "original.png", "chapter": 1, "anchor_block_id": "first"}
+    candidates = [
+        {"id": "second-placement", "anchor_block_id": "second"},
+        {"id": "different-image", "file": "different.png"},
+        {"id": "same-placement"},
+    ]
+    copies = [{**original, **candidate, "excluded": True, "excluded_reason": "duplicate"}
+              for candidate in candidates]
+    report = {"findings": [{"kind": "duplicate", "asset_id": asset["id"], "same_as": "original"}
+                           for asset in copies]}
+
+    kept, retention = _retain_unproven_assets([original, *copies], report, tmp_path)
+
+    assert [asset["id"] for asset in kept] == ["original", "second-placement", "different-image"]
+    assert [asset["asset_id"] for asset in retention["omitted_proven_duplicates"]] == ["same-placement"]
 
 
 def _settings(tmp_path):

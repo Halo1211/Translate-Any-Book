@@ -187,18 +187,18 @@ printf '\nFor scanned books, see docs/INSTALL.md#optional-local-ocr-and-layout-t
 printf 'OCR engines and model downloads are optional setup steps.\n'
 printf '\n==> Setup wizard\n'
 if [ "$NO_WIZARD" -eq 1 ]; then
-    printf 'Skipped (--no-wizard). You can run it later with: ./tab setup --easy\n'
+    printf 'Skipped (--no-wizard). You can run it later with: ./tab setup --menu\n'
 elif [ -f settings.yaml ]; then
     printf 'Existing settings kept. To change them, run: ./tab setup\n'
 elif [ "$DRY_RUN" -eq 1 ]; then
-    printf '[dry-run] Would ask "Run the setup wizard now? [Y/n]" and run: tab setup --easy\n'
+    printf '[dry-run] Would ask "Run the setup wizard now? [Y/n]" and run: tab setup --menu\n'
 else
     printf 'Run the setup wizard now? [Y/n] '
     answer=""
     read answer || answer=n
     case "$answer" in
-        [Nn]*) printf 'Skipped. You can run it later with: ./tab setup --easy\n' ;;
-        *) "$VENV_PYTHON" -m translate_any_book.cli setup --easy ;;
+        [Nn]*) printf 'Skipped. You can run it later with: ./tab setup --menu\n' ;;
+        *) "$VENV_PYTHON" -m translate_any_book.cli setup --menu ;;
     esac
 fi
 

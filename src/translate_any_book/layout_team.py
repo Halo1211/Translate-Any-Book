@@ -249,12 +249,17 @@ def audit_markdown(md: str, assets_dir: str | Path | None = None) -> list[dict]:
             add("LAY008", i, f"heading level jumps from H{previous_level} to H{level}")
         previous_level = level
 
-    # LAY009 - caption line without an image directly above it.
+    # LAY009 - caption without an image above it or a table below it.
     for i, line in enumerate(lines):
         if skip[i] or not _CAPTION.match(line):
             continue
         prev = _prev_nonblank(lines, i)
-        if prev is None or not lines[prev].lstrip().startswith("![["):
+        following = _next_nonblank(lines, i)
+        if following is not None and _SOURCE_MARKER.match(lines[following]):
+            following = _next_nonblank(lines, following)
+        under_image = prev is not None and lines[prev].lstrip().startswith("![")
+        over_table = following is not None and lines[following].lstrip().startswith("|")
+        if not under_image and not over_table:
             add("LAY009", i, "caption without an image above it")
 
     # LAY010 - very long list line (likely several merged list items).

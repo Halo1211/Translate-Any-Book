@@ -61,10 +61,21 @@ Ketik `tab doctor` untuk memeriksa komputer: alat AI yang Anda pasang harus bert
 
 ## Langkah 4 — Pilih AI dan bahasa
 
-Installer menawarkan setup singkat. Jika tadi dilewati, ketik `tab setup --easy` di jendela TAB. Pilih bahasa
-dan nomor alat AI yang sudah dipasang. Jika Ollama punya beberapa model, pilih model dengan mengetik nomornya.
-TAB meminta izin jika alat itu bekerja online. Baca ringkasannya, lalu tekan Enter untuk menyimpan.
-Gunakan `tab setup` untuk pilihan lebih lengkap.
+Installer menawarkan menu setup. Jika tadi dilewati, ketik `tab setup --menu` di jendela TAB. Untuk setiap
+peran, pilih nomor alat dan modelnya. Isi penerjemah dan pemeriksa terjemahan. Pemeriksa gambar dan editor
+tata letak bersifat opsional. Bahasa Indonesia adalah pilihan awal. Ketik `en` untuk Inggris, `es` untuk
+Spanyol, atau `ja` untuk Jepang. Atur OCR dan folder hasil dari menu yang sama, lalu pilih **Review and save**
+dan konfirmasi. TAB meminta izin sebelum mengaktifkan pengiriman isi dokumen ke layanan online.
+
+Gunakan `tab setup --easy` untuk panduan singkat satu alat, atau `tab setup` untuk pengaturan lanjutan.
+
+Jalankan `tab plan "Buku.pdf"` untuk melihat apakah ada halaman yang perlu OCR, yaitu pembacaan teks
+dari gambar. Untuk PDF scan atau campuran, pasang mesin OCR lokal beserta model dan dependensinya sesuai
+panduan instalasi, kemudian pilih lewat `tab setup --ocr-engine rapidocr` atau mesin lokal yang sudah
+dipasang. Jalankan `tab doctor` untuk memeriksa ketersediaannya. Saat `tab auto` dijalankan, TAB membaca
+halaman scan sebelum membuat job. Jika ada halaman yang belum terbaca, perbaiki penyebab yang dilaporkan
+dan ulangi perintah. PDF dengan teks yang bisa disalin dapat langsung diterjemahkan. Pemeriksaan tata
+letak dan potongan gambar dilakukan saat ekspor. [Panduan OCR lokal](../INSTALL.md#optional-local-ocr-and-layout-tools)
 
 Untuk mulai, pilih dua model. Penerjemah menulis hasilnya dan reviewer memeriksa makna, angka, serta bagian yang
 terlewat. Jalankan `tab models` untuk melihat nama model yang tersedia. Jika buku banyak gambar, tambahkan

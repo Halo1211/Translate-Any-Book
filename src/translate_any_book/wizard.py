@@ -22,10 +22,10 @@ import yaml
 
 from . import config
 from .hardware import scan
+from .languages import DEFAULT_TARGET, language_display, normalize_language
 from .providers import CLI_PROFILES, HTTP_KINDS, detect_installed, is_local_kind, make
 
 EXIT_OK, EXIT_CONFIG = 0, 2
-DEFAULT_TARGET = "id"
 DEFAULT_MODEL = "default"             # route model that means "use the tool's own default model"
 MAX_MODELS_SHOWN = 30
 OLLAMA_ENDPOINT = "http://127.0.0.1:11434"
@@ -60,27 +60,6 @@ NEXT_STEPS = (
     "  Or run tab auto <book> to plan, translate, export, and check coverage in one run.",
     "  Choose or check model names with tab models. See docs/MODEL_ROUTING.md for examples.",
 )
-# Common languages. A name is stored as its code; unknown names and codes are stored exactly as typed.
-LANGUAGES = {
-    "id": ("indonesian", "bahasa indonesia"), "ms": ("malay", "bahasa melayu"),
-    "jv": ("javanese", "bahasa jawa"), "su": ("sundanese", "bahasa sunda"),
-    "en": ("english",), "es": ("spanish", "espanol", "español"), "fr": ("french", "francais", "français"),
-    "de": ("german", "deutsch"), "pt": ("portuguese", "portugues", "português"), "it": ("italian", "italiano"),
-    "nl": ("dutch", "nederlands"), "ja": ("japanese", "日本語"), "ko": ("korean", "한국어"),
-    "zh": ("chinese", "mandarin", "中文"), "ar": ("arabic", "العربية"), "hi": ("hindi", "हिन्दी"),
-    "bn": ("bengali", "bangla"), "ru": ("russian", "русский"), "tr": ("turkish", "türkçe", "turkce"),
-    "vi": ("vietnamese", "tieng viet", "tiếng việt"), "th": ("thai", "ไทย"), "tl": ("filipino", "tagalog"),
-    "fil": ("filipino",), "sw": ("swahili",), "ta": ("tamil", "தமிழ்"), "te": ("telugu",), "mr": ("marathi",),
-    "ur": ("urdu", "اردو"), "fa": ("persian", "farsi"), "pl": ("polish", "polski"), "uk": ("ukrainian",),
-    "cs": ("czech",), "sk": ("slovak",), "hu": ("hungarian", "magyar"), "ro": ("romanian",), "el": ("greek",),
-    "he": ("hebrew",), "sv": ("swedish", "svenska"), "da": ("danish", "dansk"), "fi": ("finnish", "suomi"),
-    "no": ("norwegian", "norsk"), "ca": ("catalan",), "hr": ("croatian",), "sr": ("serbian",), "bg": ("bulgarian",),
-    "my": ("burmese", "myanmar"), "km": ("khmer",), "lo": ("lao",), "ne": ("nepali",), "si": ("sinhala",),
-    "am": ("amharic",), "yo": ("yoruba",), "ha": ("hausa",), "ig": ("igbo",), "zu": ("zulu",), "pa": ("punjabi",),
-    "gu": ("gujarati",), "kn": ("kannada",), "ml": ("malayalam",),
-}
-_LANGUAGE_CODE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
-_LANGUAGE_NAME = re.compile(r"[^\W\d_][^\W\d_ ,'()/-]*")
 _SECRET_SHAPES = (r"sk-[A-Za-z0-9_-]{16,}", r"AKIA[0-9A-Z]{16}", r"gh[pousr]_[A-Za-z0-9]{20,}",
                   r"xox[baprs]-[A-Za-z0-9-]{10,}", r"AIza[0-9A-Za-z_-]{30,}", r"hf_[A-Za-z0-9]{20,}",
                   r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
@@ -115,27 +94,6 @@ def _ensure_utf8_console() -> None:
 def looks_like_secret(text: str) -> bool:
     t = text or ""
     return any(re.search(shape, t) for shape in _SECRET_SHAPES) or bool(_BARE_TOKEN.fullmatch(t))
-
-
-def normalize_language(text) -> str | None:
-    """'indonesian' or 'id' -> 'id'. Unknown names and codes are kept as typed. None if it cannot be a language."""
-    t = " ".join(str(text or "").split()).strip(".,;:")
-    if not t or len(t) > 40:
-        return None
-    low = t.casefold()
-    for code, names in LANGUAGES.items():
-        if low == code or low in names:
-            return code
-    if _LANGUAGE_CODE.fullmatch(t):
-        return t.lower() if t.isalpha() else t
-    if _LANGUAGE_NAME.fullmatch(t):
-        return t
-    return None
-
-
-def language_display(code: str | None) -> str:
-    names = LANGUAGES.get(code or "")
-    return f"{code} ({names[0].capitalize()})" if names else (code or "unknown")
 
 
 def parse_route(text: str) -> tuple[str, str | None] | None:
@@ -799,6 +757,122 @@ def _result(s, save_path: Path) -> dict:
             "cloud_document_transfer": bool(s.data["privacy"]["cloud_document_transfer"])}
 
 
+def _run_menu(args) -> int:
+    p = _Prompt()
+    s = config.load(_arg(args, "settings"))
+    data = s.data
+    save_path = _save_path(args)
+    detected = detect_installed()
+    found = _found_tools(detected)
+    roles = ("translator", "reviewer_1", "vision", "layout")
+    providers = data["providers"]
+    ocr = data["extraction"]["ocr"]
+
+    def choose_route(role):
+        from .providers import CliProvider
+
+        optional = role in ("vision", "layout")
+        candidates = [pid for pid in found
+                      if role != "vision" or _provider_entry(pid, providers.get(pid))["kind"] in
+                      (*CliProvider.IMAGE_KINDS, *HTTP_KINDS)]
+        if not candidates:
+            print("No compatible tool detected. Run tab doctor and see docs/AI_TOOLS.md.")
+        choices = ["Keep the current route"]
+        if optional:
+            choices.append("Turn this role off")
+        first_provider = len(choices) + 1
+        choices.extend(_tool_line(pid, _provider_entry(pid, providers.get(pid))) for pid in candidates)
+        index = p.choose(choices, "Choose a tool", default=1)
+        if index == 1:
+            return
+        if optional and index == 2:
+            data["roles"][role]["route"] = None
+            return
+        pid = candidates[index - first_provider]
+        entry = _provider_entry(pid, providers.get(pid))
+        model = _ask_model(p, pid, entry)
+        if model is not None:
+            providers[pid] = entry
+            data["roles"][role]["route"] = _route(pid, model)
+
+    while True:
+        print("\nAI tools: " + ", ".join(
+            f"{TOOL_LABELS[pid]} ({'detected' if pid in found else 'not detected'})" for pid in WIZARD_TOOLS))
+        choices = [f"{ROLE_LABELS[role]}: {data['roles'][role].get('route') or 'off'}" for role in roles]
+        choices.extend([
+            f"Target language: {language_display(data['translation']['target_language'])}",
+            f"Local OCR: {ocr['engine'] if ocr['enabled'] else 'off'}"
+            + (f" ({ocr['model']})" if ocr["enabled"] and ocr.get("model") else ""),
+            f"Output folder: {data['export'].get('directory') or 'workspace/output (default)'}",
+            "Review and save", "Exit without saving",
+        ])
+        choice = p.choose(choices, "Setup menu. What would you like to change?", default=8)
+        if choice <= len(roles):
+            choose_route(roles[choice - 1])
+        elif choice == 5:
+            value = p.ask("Enter a language name or code. Examples: Indonesian (id), English (en), "
+                          "Spanish (es), Japanese (ja). Press Enter to keep the current language.")
+            if value:
+                target = normalize_language(value)
+                if target:
+                    data["translation"]["target_language"] = target
+                else:
+                    print("Enter a language name or code.")
+        elif choice == 6:
+            from .ocr_engines import inspect_engines
+            status = inspect_engines(config=data["extraction"], hardware=scan())
+            engines = ["off", "auto", "rapidocr", "ollama", "mineru"]
+            labels = ["Off", f"Auto (suggested: {status['recommended']})"]
+            labels.extend(f"{engine} ({'detected' if status[engine]['available'] else 'check installation'})"
+                          for engine in engines[2:])
+            current = ocr["engine"] if ocr["enabled"] else "off"
+            engine = engines[p.choose(labels, "Choose local OCR for scanned pages", default=engines.index(current)
+                                       + 1 if current in engines else 1) - 1]
+            ocr["enabled"] = engine != "off"
+            if engine != "off":
+                ocr["engine"] = engine
+            if engine == "ollama":
+                models = status["ollama"]["vision_models"]
+                if models:
+                    index = p.choose(["Keep current model"] + models, "Choose an installed OCR model", default=1)
+                    if index > 1:
+                        ocr["model"] = models[index - 2]
+                else:
+                    print("No local OCR model detected. See docs/INSTALL.md.")
+        elif choice == 7:
+            folder = p.ask("Enter a folder path. Relative paths start at settings.yaml. "
+                           "Type default to reset or press Enter to keep the current folder.")
+            if folder:
+                data["export"]["directory"] = None if folder.casefold() == "default" else folder
+        elif choice == 8:
+            if data["quality"].get("reviewers") is None and not data["roles"]["reviewer_2"].get("route"):
+                data["quality"]["reviewers"] = 1
+            online = sorted({
+                pid for role in data["roles"].values()
+                for route in [role.get("route"), *(role.get("fallbacks") or [])] if route
+                for parsed in [parse_route(route)] if parsed
+                for pid, _ in [parsed]
+                if pid in providers and not is_local_kind(providers[pid])
+            })
+            if online and data["privacy"].get("cloud_document_transfer") is not True:
+                for line in _privacy_lines(online):
+                    print(line)
+                print("Your account's usage limits and charges may apply.")
+                if not p.yes_no("Allow these tools to receive book content?", default=False):
+                    continue
+                data["privacy"]["cloud_document_transfer"] = True
+            problems = config.validate(s, for_run=True)
+            if problems:
+                _refuse(save_path, problems)
+                continue
+            _print_rows(_summary_rows(data, save_path))
+            print(f"  Output folder: {s.output_dir}")
+            if p.yes_no("Save these settings?", default=False):
+                return _save_and_report(args, s, save_path, show_rows=False)
+        else:
+            return EXIT_CONFIG
+
+
 def _save_and_report(args, s, save_path: Path, show_rows: bool) -> int:
     extraction = s.data["extraction"]
     ocr = extraction["ocr"]
@@ -847,11 +921,16 @@ def run_wizard(args) -> int:
     """`tab setup`. Returns 0 when settings were saved, 2 when they were not (nothing is written then)."""
     _ensure_utf8_console()
     quick = bool(_arg(args, "quick"))
+    if _arg(args, "menu") and not _stdin_is_tty():
+        print("Use tab setup --menu in an interactive terminal.", file=sys.stderr)
+        return EXIT_CONFIG
     if _arg(args, "easy") and (quick or _arg(args, "non_interactive") or not _stdin_is_tty()):
         print("Use tab setup --easy in an interactive terminal by itself.", file=sys.stderr)
         return EXIT_CONFIG
     interactive = not _arg(args, "non_interactive") and (not quick or _stdin_is_tty())
     try:
+        if _arg(args, "menu"):
+            return _run_menu(args)
         if interactive:
             return _run_interactive(args, quick)
         return _run_noninteractive(args)

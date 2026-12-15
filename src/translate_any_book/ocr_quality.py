@@ -274,16 +274,28 @@ def clean_ocr(text: str) -> tuple[str, dict]:
 def rapidocr_package_info() -> dict:
     """Describe the preferred local RapidOCR package, without loading models."""
     try:
-        importlib.import_module("rapidocr")
-        return {"installed": True, "package": "rapidocr", "model": "English/Latin (LangRec.EN)"}
+        module = importlib.import_module("rapidocr")
+        types = importlib.import_module("rapidocr.utils.typings")
+        try:
+            _rapidocr_latin_options(module, types)
+            importlib.import_module("onnxruntime")
+        except (ImportError, FileNotFoundError, OSError):
+            ready = False
+        else:
+            ready = True
+        if ready:
+            return {"installed": True, "package": "rapidocr", "model": "English/Latin (LangRec.EN)",
+                    "model_present": True}
+        incomplete = {"installed": True, "package": "rapidocr", "model": "English/Latin (LangRec.EN)",
+                      "model_present": False}
     except Exception:  # noqa: BLE001 - optional dependency or one of its imports is absent
-        pass
+        incomplete = {"installed": False, "package": None, "model": None, "model_present": False}
     try:
         importlib.import_module("rapidocr_onnxruntime")
         return {"installed": True, "package": "rapidocr_onnxruntime",
-                "model": "legacy default (Chinese + English)"}
+                "model": "legacy default (Chinese + English)", "model_present": True}
     except Exception:  # noqa: BLE001 - optional dependency or one of its imports is absent
-        return {"installed": False, "package": None, "model": None}
+        return incomplete
 
 
 def _rapidocr_latin_options(module, typings):

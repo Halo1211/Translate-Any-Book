@@ -15,10 +15,10 @@ The pictures were made on Windows. Notes for **macOS** and **Linux** are marked 
 
 1. Follow Steps 1–6 to install the app, pick an AI tool, and put a copy of the book in the `books` folder.
    You can follow the installer even if you have never written Python.
-2. In the TAB window, enter `tab auto "My Book.pdf"`, using your file's name. On macOS and Linux, use
-   `./tab auto "My Book.pdf"` from the TAB folder.
-3. Read the plan and confirm. If the PDF is made of pictures of pages, first set up OCR, which reads text in
-   those pictures. [Scanned PDF setup](INSTALL.md#optional-local-ocr-and-layout-tools)
+2. Run `tab plan "My Book.pdf"` using your file's name. If some or all pages are reported as scanned, set up
+   local OCR to read text from those pictures. [Scanned PDF setup](INSTALL.md#optional-local-ocr-and-layout-tools)
+3. Run `tab auto "My Book.pdf"` and confirm. On macOS and Linux, use `./tab` from the TAB folder.
+   TAB reads required scanned pages before starting the job. If OCR stops, fix the issue shown and run the same command again.
 4. When the checks pass, enter `tab open` to find your translation. If TAB asks for a decision, run
    `tab review`. After resolving the findings, run the same automatic command again to reuse progress.
 
@@ -148,13 +148,14 @@ says *not found*, close the window, sign in to the tool again (step 1) and open 
 
 ## Step 5 — Choose your AI and language
 
-If setup opened at the end of installation, you can finish it there. To open the same short setup later, run
-`tab setup --easy`. Choose your language and an installed AI tool from the numbered list. With Ollama,
-you can pick a model by number if you have more than one. TAB uses a separate request to check the translation.
-If your tool runs online, TAB asks
-permission before saving that choice. Read the summary and press Enter to save it.
+If setup opened at the end of installation, you can finish it there. To reopen the menu, run `tab setup --menu`.
+Pick a role, then pick a detected tool and model by number. Choose a translator and reviewer. Picture checking
+and layout editing are optional. Set your target language, local OCR and output folder in the same menu, then
+choose **Review and save** and confirm. Indonesian is the default. For English, Spanish or Japanese, enter
+`en`, `es` or `ja`. TAB asks for consent before enabling online document transfer.
 
-For separate models for each job or a saved usage limit, use the full setup below.
+For a saved usage limit or a second reviewer, use the full setup below. For a guided choice of one tool, use
+`tab setup --easy`.
 
 Type:
 

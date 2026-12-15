@@ -1140,7 +1140,7 @@ def _align_final_assets(ledger: Ledger, job_id: str, assets: list[dict], blocks:
 
 
 def _retain_unproven_assets(assets: list[dict], crop_report: dict, asset_dir: Path) -> tuple[list[dict], dict]:
-    """Only omit a duplicate crop when its equivalent is still in the final placed set."""
+    """Only omit duplicate pixels at the same placement and caption."""
     findings = crop_report.get("findings") or []
     same_as = {str(f.get("asset_id")): str(f.get("same_as"))
                for f in findings if f.get("kind") == "duplicate" and f.get("same_as")}
@@ -1153,9 +1153,16 @@ def _retain_unproven_assets(assets: list[dict], crop_report: dict, asset_dir: Pa
         aid = str(asset.get("id") or "")
         peer_id = same_as.get(aid)
         peer = by_id.get(peer_id) if peer_id else None
-        proven = bool(asset.get("excluded_reason") == "duplicate" and peer and peer is not asset
-                      and not peer.get("excluded") and not peer.get("drop")
-                      and peer.get("file") and (asset_dir / str(peer.get("file"))).is_file())
+        same_placement = ("chapter", "page", "anchor_block_id", "caption_block_id", "caption")
+        proven = False
+        if (asset.get("excluded_reason") == "duplicate" and peer and peer is not asset
+                and not peer.get("excluded") and not peer.get("drop")
+                and asset.get("file") and peer.get("file")
+                and all(asset.get(key) == peer.get(key) for key in same_placement)):
+            original = asset_dir / str(asset["file"])
+            equivalent = asset_dir / str(peer["file"])
+            proven = (original.is_file() and equivalent.is_file()
+                      and sha256_file(original) == sha256_file(equivalent))
         if proven:
             omitted.append({"asset_id": aid, "equivalent_asset_id": peer_id,
                             "detail": "duplicate omitted; equivalent final asset is retained"})
@@ -1505,8 +1512,6 @@ def export_job(ledger: Ledger, job_id: str, out_root: Path, allow_unverified: bo
             lines.append("> " + source_marker if b["kind"] == "box" else source_marker)
             for summary_text in summaries_after.get((c["chapter"], b["id"]), []):
                 lines.append(summary_callout(summary_text))
-            if placed_here:
-                continue
             for a in anchors.get(b["id"], []):
                 if a.get("cell") and b["kind"] == "table":
                     continue                                   # already rendered inside its cell

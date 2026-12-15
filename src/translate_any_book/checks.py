@@ -668,13 +668,10 @@ def ocr_junk(text: str) -> bool:
     return len(parts) >= 20 and len(set(parts)) / len(parts) < 0.2
 
 
-_LANG_ALIASES = {"indonesian": "id", "bahasa indonesia": "id", "bahasa": "id", "english": "en", "inggris": "en"}
-
-
 def pack_code(lang: str | None) -> str:
     """Map a user language value ('id', 'Indonesian', 'en-US') to a language-pack name."""
-    v = (lang or "").strip().lower()
-    v = _LANG_ALIASES.get(v, v)
+    from .languages import normalize_language
+    v = (normalize_language(lang) or lang or "").strip().lower()
     return v.split("-")[0].split("_")[0] or "generic"
 
 

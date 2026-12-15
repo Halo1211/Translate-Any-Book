@@ -52,7 +52,7 @@ The installer:
 3. installs TAB and its libraries into it;
 4. creates the `tab` command (`tab.cmd` on Windows, `./tab` on macOS/Linux) and, on Windows, **`Open-TAB.cmd`**: double-click it to open a window where `tab` works;
 5. runs `tab doctor` to check your computer and AI tools;
-6. offers to start the setup wizard (`tab setup`).
+6. offers to open the setup menu (`tab setup --menu`).
 
 This is a real run on Windows (the setup wizard was skipped with `-NoWizard`):
 
@@ -94,10 +94,18 @@ inference can run offline.
 | RapidOCR | Install `rapidocr==3.7.0` and `onnxruntime` in TAB's Python environment. Put the English PP-OCRv4 recognizer and dictionary in the package's `models` folder. This version bundles the detector and classifier. [Recognizer](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_infer.onnx) · [Dictionary](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_infer/en_dict.txt) |
 | DocLayout-YOLO | Install `doclayout-yolo` in `.venv-ocr` and put the DocStructBench weights in that environment's `models` folder. Enable `extraction.layout_detector.enabled` to use it for PDF crops. [Official weights](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench/blob/6ca187770140c08d9541a362670ad64b0f7f817f/doclayout_yolo_docstructbench_imgsz1024.pt) |
 
-Install the selected tools and weights before setup. Add `--ocr-engine rapidocr` (or `mineru`, `ollama`, or `auto`)
-to `tab setup` and add `--doclayout` for PDF crop detection. For Ollama, use `--ocr-model` with the installed OCR
-model's full ID. Run `tab doctor` to check availability, then `tab auto "My Book.pdf"`. TAB reads scanned pages
-after confirmation and uses the configured layout detector during export.
+Run `tab plan "My Book.pdf"` to see whether the PDF has pages that need OCR. PDFs with enough searchable
+text can proceed directly. For scanned or mixed PDFs, install a local engine, its dependencies and models
+before running the translation. Add `--ocr-engine rapidocr` (or `mineru`, `ollama`, or `auto`) to `tab setup`.
+For Ollama, also use `--ocr-model` with the installed model's full ID. Run `tab doctor` to check availability.
+
+Run `tab auto "My Book.pdf"` and confirm the plan. TAB extracts the required scanned pages with the local OCR
+engine before creating a job or calling the translator. If OCR is disabled, an engine or model is missing,
+or any required page remains unreadable, TAB stops and shows what to fix. Run the same command after resolving
+the issue. Model installation is a separate setup step.
+
+Add `--doclayout` at setup to enable the optional PDF crop detector. Final layout and image crop checks run
+during export, using the text already extracted for the job.
 
 ## What is in the TAB folder
 

@@ -44,7 +44,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 | Setting | What it does | Default | Example |
 |---|---|---|---|
 | `translation.source_language` | The language your book is written in. Leave it as 'auto' and TAB will work it out. | `auto` | `en` |
-| `translation.target_language` | The language you want the book translated into. Use a short code (id, en, ja, de) or the language name. | `id` | `id` |
+| `translation.target_language` | The language you want the book translated into. Use a short code (id, en, es, ja) or the language name. | `id` | `id` |
 | `translation.mode` | How the translation should read. 'literal' stays very close to the original, 'natural' reads smoothly for everyday readers, 'academic' uses precise, formal wording for study and professional books. | `natural` | `academic` |
 | `translation.profile` | A ready-made bundle of speed and safety choices. potato = weak computer, one task at a time. economy = few AI calls. balanced = good default. medical = strictest checks, never skips a review. local_gpu = for running AI on your own graphics card. | `balanced` | `medical` |
 | `translation.keep_terms_in_source_language` | Words that must stay exactly as in the original, for example drug names or technical terms. TAB checks that they survive translation. | `[]` | `[ECG, CPR, paracetamol]` |
@@ -155,6 +155,7 @@ tab config preset free|cheap|quality|local|medical   # ready-made choices, see M
 
 | Setting | What it does | Default | Example |
 |---|---|---|---|
+| `export.directory` | Output folder. Relative paths start at the settings file. Use null for the output folder inside the workspace. | `null` | `translated-books` |
 | `export.formats` | Which files you get when a book is finished. Pick any of: obsidian (notes vault), markdown, docx (Word), pdf, epub (e-reader), html (web page), txt. | `[obsidian]` | `[obsidian, docx, pdf]` |
 | `export.split` | 'book' = one file for the whole book. 'chapter' = one file per chapter (handy for long books). | `book` | `chapter` |
 | `export.bilingual` | Show the original text under every translated paragraph, so you can compare them while reading. | `false` | `true` |

@@ -328,6 +328,8 @@ class CliProvider:
             if proc.returncode != 0:
                 # A failed process is never a success, whatever it printed or left in its output file (a failed
                 # reviewer that prints {"issues": []} must not approve a chunk).
+                if self.cfg["kind"] == "opencode":
+                    _parse_opencode_events(events_text, {})
                 detail = stderr[-800:].strip() or stdout[-800:].strip()
                 raise classify_error(f"{self.profile.label} exit {proc.returncode}: {detail}")
             usage, text = {}, stdout
@@ -370,6 +372,8 @@ def _parse_opencode_events(stdout: str, usage: dict) -> tuple[str, dict]:
         if ev.get("type") == "text" and part.get("text"):
             texts.append(part["text"])
         if ev.get("type") == "step_finish":
+            if str(part.get("reason", "")).replace("_", "-").lower() == "content-filter":
+                raise ProviderError("content_filter", "OpenCode reported that the model filtered this request.")
             seen = True
             tok = part.get("tokens") or {}
             tin += (tok.get("input") or 0) + ((tok.get("cache") or {}).get("read") or 0)

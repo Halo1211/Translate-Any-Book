@@ -297,7 +297,7 @@ def test_pdf_heading_footer_empty_page(tmp_path):
     assert result.format == "pdf"
     assert any(b.kind == "heading" and b.text == "Chapter One" for b in result.blocks)
     assert all("Footer Text" not in b.text for b in result.blocks)
-    assert "page 4: no text layer (OCR needed)" in result.warnings
+    assert "page 4: no text layer (OCR needed)" not in result.warnings
     assert all(b.page is not None for b in result.blocks)
     assert all(1 <= b.page <= 4 for b in result.blocks)
 

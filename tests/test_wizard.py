@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 HERE = Path(__file__).resolve().parent
-MODULES = ("config.py", "providers.py", "hardware.py", "wizard.py", "settings_tools.py", "ocr_engines.py")
+MODULES = ("config.py", "providers.py", "hardware.py", "wizard.py", "languages.py", "settings_tools.py", "ocr_engines.py")
 SECRET_KEYS = {"api_key", "token", "password", "secret"}
 HW = {"os": "Windows", "arch": "AMD64", "cpu_cores": 8, "ram_total_gb": 16.0, "ram_available_gb": 9.5,
       "gpus": [], "disk_free_gb": 120.5, "suggested_profile": "balanced",
@@ -631,6 +631,24 @@ def test_easy_setup_does_not_save_online_routes_without_consent(tab, tmp_path, m
 
     assert tab.wizard.run_wizard(ns(easy=True)) == 2
     assert not (tmp_path / "settings.yaml").exists()
+
+
+def test_setup_menu_selects_separate_models_and_saves_central_settings(tab, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    fake_hardware_and_tools(monkeypatch, tab, found=("opencode",), models={"opencode": OPENCODE_MODELS})
+    monkeypatch.setattr(tab.wizard, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(tab.wizard, "_print_ocr_offer", lambda: None)
+    feed(monkeypatch, ["1", "2", "1", "2", "2", "2", "3", "3", "1", "4", "3", "2",
+                       "5", "日本語", "7", "translated-books", "8", "y", "y"])
+
+    assert tab.wizard.run_wizard(ns(menu=True)) == 0
+    data = saved(tmp_path)
+    assert data["translation"]["target_language"] == "ja"
+    assert data["export"]["directory"] == "translated-books"
+    assert [data["roles"][role]["route"] for role in ("translator", "reviewer_1", "vision", "layout")] == [
+        f"opencode:{OPENCODE_MODELS[index]}" for index in (0, 1, 0, 1)
+    ]
+    assert "OpenCode (detected)" in capsys.readouterr().out
 
 
 def test_quick_interactive_asks_only_the_privacy_question(tab, tmp_path, monkeypatch, capsys):

@@ -9,7 +9,7 @@ Simple overview: [README](../../README.md#how-it-works). Other diagrams:
 
 ```mermaid
 flowchart TD
-    S1["⚙️ <b>tab setup --easy</b> or full setup<br/>language · AI tool · privacy · optional OCR and crop detection"]:::local
+    S1["⚙️ <b>tab setup --menu</b><br/>language · models per role · privacy · local OCR · output folder"]:::local
     S2{"🔒 Settings valid?<br/>online AI allowed<br/>for every role and fallback?"}:::check
     S3["Fix settings<br/>tab doctor · tab config explain"]:::human
     P1["📖 <b>tab auto</b> or <b>tab plan</b><br/>find the book"]:::io
@@ -20,7 +20,11 @@ flowchart TD
     A2{"🙋 You read and edit<br/>profile.yaml"}:::human
     A3["✅ <b>--approve</b><br/>brief used for this book"]:::ok
     S4{"Confirm translation run?"}:::human
-    S5["Read scanned pages locally when OCR is configured"]:::local
+    S5{"Pages need OCR?"}:::check
+    S6["Check local prerequisites and extract scanned pages"]:::local
+    S7{"All required pages extracted?"}:::check
+    S8["Create translation job"]:::ok
+    S9["Fix OCR setup or unreadable pages and retry"]:::human
 
     S1 --> S2
     S2 -- "no" --> S3 --> S1
@@ -29,6 +33,10 @@ flowchart TD
     P4 -- "automatic workflow or manual start" --> S4
     S4 -- "approved" --> S5
     S4 -- "declined" --> P4
+    S5 -- "yes" --> S6 --> S7
+    S5 -- "no" --> S8
+    S7 -- "yes" --> S8
+    S7 -- "no" --> S9 --> P4
 
     classDef io fill:#1f6feb,stroke:#0b3d91,color:#fff
     classDef local fill:#6e7781,stroke:#424a53,color:#fff

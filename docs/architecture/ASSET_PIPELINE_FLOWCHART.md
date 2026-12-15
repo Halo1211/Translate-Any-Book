@@ -39,3 +39,7 @@ flowchart TD
 
 Text inside pictures can be shown in a callout when `extraction.ocr.figure_text` is enabled. OCR disagreements
 and suspected crop issues stay in the reports for review. [Feature parity matrix](../audit/FEATURE_PARITY_MATRIX.md)
+
+Repeated source placements stay in the export. TAB omits a duplicate crop only when the retained file has
+matching image bytes, placement and caption. A caption can also anchor the next figure, including when the
+caption itself is displayed under the previous figure.

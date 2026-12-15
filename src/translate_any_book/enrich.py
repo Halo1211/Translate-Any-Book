@@ -106,15 +106,16 @@ def _signature(sentence: str):
     return (nums, len(_norm_words(sentence)))
 
 
-def _sentences(text: str):
+def _sentences(text: str, *, min_words: int = 8):
     """Yield content sentences (>= 8 content words/tokens) from a block of text."""
-    text = re.sub(r"\s+", " ", text or "")
     parts: list[str] = []
-    for part in _CJK_SENT_SPLIT.split(text):
-        parts.extend(_SENT_SPLIT.split(part))
+    for section in (text or "").split("\u2029"):
+        section = re.sub(r"\s+", " ", section)
+        for part in _CJK_SENT_SPLIT.split(section):
+            parts.extend(_SENT_SPLIT.split(part))
     for s in parts:
         s = s.strip()
-        if len(_norm_words(s)) >= 8:
+        if len(_norm_words(s)) >= min_words:
             yield s
 
 
@@ -244,6 +245,10 @@ def _source_pages(doc):
                     tag.decompose()
                 for tag in soup(["script", "style", "head"]):
                     tag.decompose()
+                for heading in soup.find_all(re.compile(r"^h[1-6]$")):
+                    # A heading without punctuation is a separate reading unit.
+                    heading.insert_before("\u2029")
+                    heading.insert_after("\u2029")
                 yield name, None, soup.get_text("\n")
 
 
@@ -346,7 +351,11 @@ def coverage_report(
         if _is_reference_page(text):
             skipped += 1
             continue
-        for s in _sentences(text):
+        sentences = list(_sentences(text))
+        if not sentences and "\u2029" in text:
+            # Short EPUB sections can still have enough words for ordered evidence.
+            sentences = list(_sentences(text, min_words=6))
+        for s in sentences:
             sentence_words = _norm_words(s)
             normalized_sentence = " ".join(sentence_words)
             if len(sentence_words) >= 3 and any(

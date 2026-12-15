@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from .languages import DEFAULT_TARGET, normalize_language
+
 SCHEMA_VERSION = 1
 EXPORT_FORMATS = ["obsidian", "markdown", "docx", "pdf", "epub", "html", "txt"]  # keep in sync with exporters.FORMATS
 
@@ -37,7 +39,7 @@ DEFAULTS: dict = {
     "banner": {"enabled": True, "color": True},
     "translation": {
         "source_language": "auto",
-        "target_language": "id",        # default Indonesian; any BCP-47 code or language name works
+        "target_language": DEFAULT_TARGET,
         "mode": "natural",            # literal | natural | academic
         "profile": "balanced",
         "keep_terms_in_source_language": [],
@@ -55,7 +57,7 @@ DEFAULTS: dict = {
                    "ocr": {"enabled": False, "engine": "auto", "endpoint": "http://127.0.0.1:11434",
                            "model": None, "dpi": 200, "figure_text": False,
                            "repair_reading_order": True}},
-    "export": {"formats": ["obsidian"], "split": "book", "bilingual": False, "figures": True,
+    "export": {"formats": ["obsidian"], "directory": None, "split": "book", "bilingual": False, "figures": True,
                "layout_fix": True, "highlight": True, "audit_emphasis": True, "figure_audit": True,
                "typography": True, "summary": False, "polish_all": False,
                "visual_check": False, "render_colspan": True,
@@ -98,10 +100,28 @@ class Settings:
     data: dict
     path: Path | None
 
+    def __post_init__(self):
+        translation = self.data.get("translation")
+        if isinstance(translation, dict):
+            for field in ("target_language", "source_language"):
+                value = translation.get(field)
+                if isinstance(value, str):
+                    translation[field] = normalize_language(value) or value
+
     @property
     def workspace(self) -> Path:
         base = self.path.parent if self.path else Path.cwd()
         return (base / self.data["workspace"]).resolve()
+
+    @property
+    def output_dir(self) -> Path:
+        directory = self.data.get("export", {}).get("directory")
+        if not directory:
+            return self.workspace / "output"
+        if not isinstance(directory, str) or not directory.strip():
+            raise ConfigError("export.directory must be a folder path or null")
+        base = self.path.parent if self.path else Path.cwd()
+        return (base / directory).resolve()
 
     def profile(self) -> dict:
         p = PROFILES.get(self.data["translation"]["profile"], PROFILES["balanced"])
@@ -163,6 +183,9 @@ def _type_problems(d: dict) -> list[str]:
     """Values a person may type wrongly. A privacy switch must be a real yes/no: the text 'maybe' would count as yes."""
     errs = []
     sec = lambda k: d.get(k) if isinstance(d.get(k), dict) else {}   # noqa: E731
+    directory = sec("export").get("directory")
+    if directory is not None and (not isinstance(directory, str) or not directory.strip()):
+        errs.append("export.directory must be a folder path or null")
     for key in ("cloud_document_transfer", "telemetry"):
         v = sec("privacy").get(key)
         if v is not None and not isinstance(v, bool):

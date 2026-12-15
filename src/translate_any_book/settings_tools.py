@@ -119,7 +119,7 @@ def set_value(path, dotted_key, raw_value) -> list[str]:
     if actual == "export.formats" and isinstance(parsed, str):        # "obsidian" or "docx, pdf"
         parsed = [f.strip() for f in parsed.split(",") if f.strip()]
     if actual in ("translation.target_language", "translation.source_language") and isinstance(parsed, str):
-        from .wizard import normalize_language                         # "Indonesian" -> "id"
+        from .languages import normalize_language
         parsed = normalize_language(parsed) or parsed
     if actual.endswith(".api_key_env"):
         if not isinstance(parsed, str) or not _ENV_NAME.fullmatch(parsed):

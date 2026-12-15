@@ -240,6 +240,18 @@ def test_coverage_epub_foreign_translation(tmp_path, db):
 # emphasis
 # --------------------------------------------------------------------------- #
 
+def test_epub_coverage_does_not_join_a_heading_to_a_body_sentence(tmp_path, db):
+    source = _make_epub(tmp_path, [
+        ("Chapter One", "<h1>A short heading</h1><p>The garden path crosses a very small stream near the fence.</p>"),
+    ])
+    doc = extract(source)
+    job, chunks = _make_job(db, doc)
+    _set_translation(db, job, chunks, _fake_indonesian)
+    report = coverage_report(db, job, doc)
+    assert report["source_sentences"] == 1
+    assert not report["missing"]
+
+
 def test_emphasize_highlights_measures_and_warnings():
     text = ("Give 10 mg every 6 hours. The depth is 20 cm and the energy is 200 joule.\n"
             "Caution: never exceed 4 g per day.")

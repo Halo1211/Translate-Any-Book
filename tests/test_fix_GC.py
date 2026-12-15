@@ -91,6 +91,7 @@ def test_gc5_limited_fully_scanned_trial_reads_only_pages_needed_for_its_chunks(
     def fake_read(document, _path, _extraction, pages):
         seen.extend(pages)
         for page in pages:
+            document.warnings.remove(f"page {page}: no text layer (OCR needed)")
             document.blocks.append(
                 Block(f"c001-o{page:04d}-01", 1, "paragraph", f"page {page} " + "x" * 100, page)
             )

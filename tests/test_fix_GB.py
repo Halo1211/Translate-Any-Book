@@ -122,6 +122,27 @@ def test_gb6_epub_repeated_image_keeps_each_caption_and_anchor(tmp_path):
     assert all((tmp_path / "assets" / entry["file"]).is_file() for entry in images)
 
 
+def test_epub_image_text_matching_does_not_jump_backwards(tmp_path, monkeypatch):
+    from translate_any_book import assets
+
+    source = tmp_path / "repeated.epub"
+    _write_repeated_epub(source)
+    document = extract(source)
+    original = assets._epub_image_records
+
+    def matched_out_of_order(item):
+        records = original(item)
+        return [(img, preceding, text, cell) for (img, preceding, _, cell), text in zip(
+            records, ("Second explanation.", "First explanation."))]
+
+    monkeypatch.setattr(assets, "_epub_image_records", matched_out_of_order)
+    images = extract_assets(source, document, tmp_path / "assets")
+    order = {block.id: index for index, block in enumerate(document.blocks)}
+    anchors = [order[image["anchor_block_id"]] for image in images]
+    assert anchors == sorted(anchors)
+    assert [image["caption"] for image in images] == ["First figure", "Second figure"]
+
+
 def test_gb7_extreme_aspect_ratio_is_reviewed_but_not_excluded(tmp_path):
     path = tmp_path / "timeline.png"
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 900, 100), False)

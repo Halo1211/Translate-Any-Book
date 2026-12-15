@@ -39,13 +39,15 @@ wrong, and writes the result as Word, PDF, EPUB, HTML, Obsidian notes, Markdown 
 
 ```mermaid
 flowchart TD
-    S["Run tab setup --easy<br/>Choose a language and an AI tool"] --> B["Put a copy of the book in the books folder"]
+    S["Open tab setup --menu<br/>Choose language, models, OCR and output folder"] --> B["Put a copy of the book in the books folder"]
     B --> A["Run tab auto"]
     A --> P["Read the plan and confirm"]
-    P --> Q{"Scanned pages and local OCR enabled?"}
-    Q -- Yes --> O["Read the scanned pages locally"]
+    P --> Q{"Pages need OCR?"}
+    Q -- Yes --> O["Read the scanned pages locally before creating a job"]
     Q -- No --> T["Translate and check each part"]
-    O --> T
+    O --> V{"All required pages readable?"}
+    V -- Yes --> T
+    V -- No --> W["Fix the local engine, models or page quality"] --> A
     T --> R{"All parts verified?"}
     R -- "Needs your decision" --> H["Run tab review"]
     H -- "After resolving the issue, run tab auto again" --> A
@@ -56,7 +58,7 @@ flowchart TD
 ```
 
 The translator writes the new text and the reviewer checks it against the original. OCR reads text from
-pictures of pages. Set it up before starting a scanned PDF. If you want the AI to propose a glossary or
+pictures of pages. Set it up before starting a scanned or mixed PDF. If you want the AI to propose a glossary or
 writing style first, use the optional book brief. [Illustrated guide](docs/GETTING_STARTED.md)
 
 ## Why TAB
@@ -86,13 +88,14 @@ writing style first, use the optional book brief. [Illustrated guide](docs/GETTI
    or Linux, put `./` before each `tab`.
 
 ```text
-tab setup --easy
+tab setup --menu
 tab auto "My Book.pdf"
 tab open
 ```
 
 Replace `My Book.pdf` with your file name. Run the last command after TAB reports that the checks passed.
-For image-only PDFs, install and enable local OCR before the second command. [Scanned PDF setup](docs/INSTALL.md#optional-local-ocr-and-layout-tools)
+Indonesian is the default target. English (`en`), Spanish (`es`), and Japanese (`ja`) are also available.
+For scanned or mixed PDFs, install and enable local OCR before translating. [Scanned PDF setup](docs/INSTALL.md#optional-local-ocr-and-layout-tools)
 
 New to all of this? Follow the **[illustrated guide](docs/GETTING_STARTED.md)**: it explains every step from
 installing an AI tool to opening your translated book, with real pictures.

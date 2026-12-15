@@ -33,8 +33,8 @@
   example: "en"
   default: "auto"
 "translation.target_language":
-  en: "The language you want the book translated into. Use a short code (id, en, ja, de) or the language name."
-  id: "Bahasa tujuan terjemahan. Pakai kode singkat (id, en, ja, de) atau nama bahasanya."
+  en: "The language you want the book translated into. Use a short code (id, en, es, ja) or the language name."
+  id: "Bahasa tujuan terjemahan. Pakai kode singkat (id, en, es, ja) atau nama bahasanya."
   example: "id"
   default: "id"
 "translation.mode":
@@ -149,6 +149,11 @@
   id: "Keyakinan minimum untuk kotak gambar atau tabel yang terdeteksi. Nilai lebih rendah menemukan lebih banyak kotak tetapi dapat menambah deteksi keliru."
   example: "0.25"
   default: "0.25"
+"export.directory":
+  en: "Output folder. Relative paths start at the settings file. Use null for the output folder inside the workspace."
+  id: "Folder hasil. Jalur relatif dimulai dari lokasi file pengaturan. Gunakan null untuk folder output di dalam workspace."
+  example: "translated-books"
+  default: "null"
 "export.formats":
   en: "Which files you get when a book is finished. Pick any of: obsidian (notes vault), markdown, docx (Word), pdf, epub (e-reader), html (web page), txt."
   id: "File apa saja yang Anda dapat saat buku selesai. Pilih dari: obsidian (vault catatan), markdown, docx (Word), pdf, epub (e-reader), html (halaman web), txt."

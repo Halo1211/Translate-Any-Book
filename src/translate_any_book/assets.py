@@ -740,6 +740,8 @@ def _extract_epub(source_path: Path, blocks, chapters, out_dir: Path):
         chapter += 1
         chapter_blocks = by_chapter.get(chapter, [])
         tables = [blk for blk in chapter_blocks if _block_kind(blk) == "table"]
+        positions = {_block_id(block): index for index, block in enumerate(chapter_blocks)}
+        previous_position = 0
         for img, preceding, last_text, cell in _epub_image_records(item):
             src = img.get("src") or ""
             data = _epub_payload(source_path, src)
@@ -774,23 +776,25 @@ def _extract_epub(source_path: Path, blocks, chapters, out_dir: Path):
             # Inside a table cell: anchor to that table and remember the cell (rendered in place).
             if cell is not None and cell[0] < len(tables):
                 entry["anchor_block_id"] = _block_id(tables[cell[0]])
+                previous_position = max(previous_position, positions[entry["anchor_block_id"]])
                 entry["cell"] = [cell[1], cell[2]]
                 entries.append(entry)
                 seen.setdefault(digest, entry)
                 continue
             # Otherwise: the block whose text matches the element just before the image; the block count is only
             # the fallback.
-            by_text = _anchor_by_text(chapter_blocks, last_text) if last_text else None
-            index = preceding - 1
+            by_text = _anchor_by_text(chapter_blocks[previous_position:], last_text) if last_text else None
+            index = max(previous_position, preceding - 1)
             if by_text is not None:
                 entry["anchor_block_id"] = _block_id(by_text)
             elif 0 <= index < len(chapter_blocks):
                 entry["anchor_block_id"] = _block_id(chapter_blocks[index])
             elif chapter_blocks:
-                entry["anchor_block_id"] = _block_id(chapter_blocks[0])
+                entry["anchor_block_id"] = _block_id(chapter_blocks[previous_position])
             else:
                 fallback = first_by_chapter.get(chapter)
                 entry["anchor_block_id"] = _block_id(fallback) if fallback else None
+            previous_position = positions.get(entry["anchor_block_id"], previous_position)
 
             entries.append(entry)
             seen.setdefault(digest, entry)

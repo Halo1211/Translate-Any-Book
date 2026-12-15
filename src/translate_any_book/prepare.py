@@ -109,8 +109,8 @@ def prepare_document(path: str | Path, ex: dict | None = None, ocr: bool = True)
         if need and ocr and ocr_ready(ex):
             doc = read_scanned_pages(doc, path, ex, need)
         elif need and not ocr_ready(ex):
-            doc.warnings.append(f"{len(need)} page(s) need OCR: enable extraction.ocr with a local Ollama vision "
-                                "model (tab config explain extraction.ocr)")
+            doc.warnings.append(f"{len(need)} page(s) need local OCR. Install an engine and its models, then "
+                                "select it with tab setup --ocr-engine (see docs/INSTALL.md).")
         from .tables import join_page_break_tables
         doc.warnings.extend(join_page_break_tables(doc))
         if ex.get("repair_tables", True) and any(

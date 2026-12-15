@@ -238,11 +238,11 @@ Write-Host 'For scanned books, see docs/INSTALL.md#optional-local-ocr-and-layout
 Write-Host 'OCR engines and model downloads are optional setup steps.'
 Write-Step 'Setup wizard'
 if ($NoWizard) {
-    Write-Host 'Skipped (-NoWizard). You can run it later from this folder with: tab setup --easy'
+    Write-Host 'Skipped (-NoWizard). You can run it later from this folder with: tab setup --menu'
 } elseif (Test-Path -LiteralPath 'settings.yaml' -PathType Leaf) {
     Write-Host 'Existing settings kept. To change them, run: tab setup'
 } elseif ($DryRun) {
-    Write-Would 'ask "Run the setup wizard now? [Y/n]" and run: tab setup --easy'
+    Write-Would 'ask "Run the setup wizard now? [Y/n]" and run: tab setup --menu'
 } else {
     $answer = Read-Host 'Run the setup wizard now? [Y/n]'
     $runWizard = $null -ne $answer
@@ -251,13 +251,13 @@ if ($NoWizard) {
         if ($trimmed -ne '' -and $trimmed -notmatch '^[Yy]') { $runWizard = $false }
     }
     if ($runWizard) {
-        & $VenvPython -m translate_any_book.cli setup --easy
+        & $VenvPython -m translate_any_book.cli setup --menu
         if ($LASTEXITCODE -ne 0) {
             Write-Host ''
-            Write-Host 'The setup wizard exited with an error. You can run it again with: tab setup --easy' -ForegroundColor Yellow
+            Write-Host 'The setup wizard exited with an error. You can run it again with: tab setup --menu' -ForegroundColor Yellow
         }
     } else {
-        Write-Host 'Skipped. You can run it later from this folder with: tab setup --easy'
+        Write-Host 'Skipped. You can run it later from this folder with: tab setup --menu'
     }
 }
 

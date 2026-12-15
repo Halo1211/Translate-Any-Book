@@ -1032,7 +1032,6 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
         total_pages = doc.page_count
 
         all_sizes: list[float] = []
-        page_char_counts: list[int] = []
         # per page: list of (block_bbox, [ (line_bbox, [(text, size), ...]), ... ])
         pages_blocks: list[list[tuple]] = []
         page_widths: list[float] = []
@@ -1073,7 +1072,13 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
                         lines_info.append((line.get("bbox"), spans_info))
                 if lines_info:
                     blocks_info.append((block.get("bbox"), lines_info))
-            page_char_counts.append(char_count)
+            # A short title or an intentionally blank page is valid. A large raster
+            # with little searchable text is likely a scan, even with a page number.
+            if char_count < 20 and any(
+                fitz.Rect(image["bbox"]).get_area() >= page.rect.get_area() * 0.25
+                for image in page.get_image_info()
+            ):
+                warnings.append(f"page {pno + 1}: no text layer (OCR needed)")
             pages_blocks.append(blocks_info)
             tables, table_report = _pdf_tables(
                 page, repair_symbols=options.get("repair_pdf_table_symbols", True)
@@ -1083,10 +1088,6 @@ def _extract_pdf(raw: bytes, path: Path, sha: str, options: dict | None = None) 
             tables.extend(spaced_tables)
             page_tables.append(tables)
             table_reports.extend(f"page {pno + 1}: {item}" for item in table_report)
-
-        for pno in range(total_pages):
-            if page_char_counts[pno] < 20:
-                warnings.append(f"page {pno + 1}: no text layer (OCR needed)")
 
         median = statistics.median(all_sizes) if all_sizes else 0.0
         threshold = median * 1.25

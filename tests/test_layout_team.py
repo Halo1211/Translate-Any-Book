@@ -295,3 +295,7 @@ def test_run_layout_team_ai_budget_zero(tmp_path):
 
     assert stub.calls == 0
     assert "### Jump" in note.read_text(encoding="utf-8")
+def test_layout_caption_can_follow_markdown_image_or_introduce_table():
+    note = "![Diagram](assets/diagram.png)\n\n*Figure 1. Diagram*\n\n"
+    note += "*Table 1. Values*\n\n<!-- src:b1 -->\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n"
+    assert not any(finding["rule_id"] == "LAY009" for finding in lt.audit_markdown(note))

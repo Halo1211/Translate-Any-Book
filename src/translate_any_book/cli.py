@@ -294,7 +294,7 @@ def _find_book(name: str, s) -> Path:
 
 def _prepare(args, s):
     from .pipeline import estimate, plan_chunks
-    from .prepare import ocr_ready, pending_ocr_pages, prepare_document
+    from .prepare import pending_ocr_pages, prepare_document
     book = _find_book(args.book, s)
     args.book = str(book)
     ex = s.data.get("extraction", {})
@@ -307,9 +307,8 @@ def _prepare(args, s):
     except Exception as e:  # noqa: BLE001 - a damaged or locked file must give a clear message
         raise SystemExit(f"Cannot read {book.name}: the file looks damaged, password/DRM-protected, or is not really a "
                          f"{book.suffix.lstrip('.').upper() or 'supported'} file ({type(e).__name__}: {str(e)[:120]}).") from None
-    if not doc.blocks and not (ocr_ready(ex) and pending_ocr_pages(doc)):
-        raise SystemExit(f"No text found in {book.name}. If it is a scanned book (pictures of pages), turn on "
-                         "reading with a vision model: tab config explain extraction.ocr")
+    if not doc.blocks and not pending_ocr_pages(doc):
+        raise SystemExit(f"No text found in {book.name}. Check that the file contains readable pages.")
     chunks = plan_chunks(doc, s.profile()["chunk_chars"])
     sel = _parse_chapters(getattr(args, "chapters", None))
     if sel:
@@ -374,27 +373,46 @@ def _apply_selected_ocr(args, s, doc):
     if limit is not None:
         chunks = chunks[:max(0, limit)]
     spans = _pages_of_chunks(chunks)
-    if spans:
+    if spans and (sel or limit is not None):
         pages = [p for p in pages if any(lo <= p <= hi for lo, hi in spans)]
-        cached = _reuse_cached_ocr(s, doc, pages)
-        doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
-    elif limit is not None:
+    cached = _reuse_cached_ocr(s, doc, pages)
+    if cached is not None:
+        doc = cached
+    elif pages:
+        from .prepare import ocr_ready
+        if not ocr_ready(ex):
+            raise config.ConfigError(
+                f"Local OCR is disabled. Page(s) {', '.join(map(str, pages))} need OCR. "
+                "Install the engine and models (docs/INSTALL.md), then run tab setup --ocr-engine "
+                "<engine> and try again. No job was started.")
+        ex = {**ex, "ocr": {**ex["ocr"], "require_selected_engine": True}}
+        print(f"Extracting {len(pages)} scanned page(s) with local OCR before starting the job.", file=sys.stderr)
+
+    def read_checked(document, selected_pages):
+        result = read_scanned_pages(document, args.book, ex, selected_pages)
+        missing = set(selected_pages).intersection(pending_ocr_pages(result))
+        if missing:
+            details = [w for w in result.warnings
+                       if w.startswith(("OCR:", "OCR was not run:")) or ": OCR failed" in w]
+            reason = f" {' '.join(details[-4:])}" if details else ""
+            raise config.ConfigError(
+                f"Local OCR could not extract page(s) {', '.join(map(str, sorted(missing)))}.{reason} "
+                "Check the engine, installed models and dependencies with tab doctor and docs/INSTALL.md. "
+                "No job was started.")
+        return result
+
+    if cached is None and pages and not spans and limit is not None:
         # A fully scanned book has no chunks until OCR runs. Read pages in order,
         # stopping as soon as the requested number of chunks is available.
-        cached = _reuse_cached_ocr(s, doc, pages)
-        if cached is not None:
-            doc = cached
-        else:
-            for page in pages:
-                doc = read_scanned_pages(doc, args.book, ex, [page])
-                chunks = plan_chunks(doc, s.profile()["chunk_chars"])
-                if sel:
-                    chunks = [c for c in chunks if c["chapter"] in sel]
-                if len(chunks) >= max(0, limit):
-                    break
-    else:
-        cached = _reuse_cached_ocr(s, doc, pages)
-        doc = cached if cached is not None else read_scanned_pages(doc, args.book, ex, pages)
+        for page in pages:
+            doc = read_checked(doc, [page])
+            chunks = plan_chunks(doc, s.profile()["chunk_chars"])
+            if sel:
+                chunks = [c for c in chunks if c["chapter"] in sel]
+            if len(chunks) >= max(0, limit):
+                break
+    elif cached is None and pages:
+        doc = read_checked(doc, pages)
     chunks = plan_chunks(doc, s.profile()["chunk_chars"])
     if sel:
         chunks = [c for c in chunks if c["chapter"] in sel]
@@ -409,14 +427,13 @@ def _confirm_start(args, s, doc, est) -> bool:
     pages = pending_ocr_pages(doc)
     if not doc.blocks:
         print(f"About to translate '{doc.title}' -> {target}: this looks like a scanned book. {len(pages)} page(s) "
-              "will be read with the local vision model first, then translated; the number of AI calls cannot be "
+              "will be read with local OCR first, then translated. The number of AI calls cannot be "
               "estimated yet.", file=sys.stderr)
     else:
         print(f"About to translate '{doc.title}' -> {target}: {est['chunks']} chunks, "
               f"about {est['ai_calls']['base']} AI calls.", file=sys.stderr)
         if pages:
-            print(f"{len(pages)} scanned page(s) have no text layer and will first be read with the local vision "
-                  "model.", file=sys.stderr)
+            print(f"{len(pages)} scanned page(s) need local OCR before translation.", file=sys.stderr)
     if not sys.stdin.isatty():
         print("Add --yes to confirm in non-interactive mode.", file=sys.stderr)
         return False
@@ -535,9 +552,10 @@ def cmd_plan(args):
     book_path = _find_book(args.book, s)
     s = _effective_for_book(s, book_path)
     args.book = str(book_path)
-    from .prepare import pending_ocr_pages
+    from .prepare import ocr_ready, pending_ocr_pages
     doc, chunks, est = _prepare(args, s)
     pages = pending_ocr_pages(doc)
+    ocr_enabled = ocr_ready(s.data.get("extraction"))
     from .settings_tools import book_overrides
     override_path = book_path.with_name(book_path.name + ".tab.yaml")
     override_used = bool(book_overrides(book_path))
@@ -545,7 +563,7 @@ def cmd_plan(args):
            "warnings": doc.warnings[:20], "estimate": est, "profile": s.data["translation"]["profile"],
            "workers": s.profile()["max_workers"], "reviewers": s.profile()["reviewers"],
            "book_override": str(override_path) if override_used else None,
-           "ocr_pages_pending": len(pages)}
+           "ocr_pages_pending": len(pages), "ocr_enabled": ocr_enabled}
     if args.json:
         return out(args, rep) or EXIT_OK
     if not doc.blocks:
@@ -553,9 +571,12 @@ def cmd_plan(args):
         print("Text        : no text layer found - this looks like a scanned book (pictures of pages).")
         if override_used:
             print(f"Book settings: using {override_path.name}")
-        print(f"Scanned     : {len(pages)} page(s) will be read with the local vision model after you confirm.")
+        print(f"Scanned     : {len(pages)} page(s) need OCR.")
         print("\nNo AI was used for this plan, and nothing was sent anywhere.")
-        print("Next: tab start \"<book>\" - it reads the scanned pages first, then translates.")
+        if ocr_enabled:
+            print("Next: tab start \"<book>\" checks the local OCR engine and reads scanned pages before translation.")
+        else:
+            print("Next: install an OCR engine and its models (docs/INSTALL.md), then select it with tab setup --ocr-engine.")
         return EXIT_OK
     words = sum(len(b.text.split()) for b in doc.blocks)
     calls = est["ai_calls"]
@@ -575,15 +596,19 @@ def cmd_plan(args):
     if len(doc.warnings) > 10:
         print(f"  ... and {len(doc.warnings) - 10} more (tab --json plan <book>)")
     if pages:
-        print(f"Scanned     : {len(pages)} page(s) have no text layer; tab start reads them with the local vision "
-              "model after you confirm.")
+        print(f"Scanned     : {len(pages)} page(s) need OCR; TAB reads them locally before translation.")
+        if not ocr_enabled:
+            print("Install an OCR engine and its models (docs/INSTALL.md), then select it with tab setup --ocr-engine.")
     from .book_profile import load_profile
     status = (load_profile(s.workspace, doc.source_sha256) or {}).get("status")
     print("Analysis    : " + {"approved": "approved - its terms and style guide are used",
                               "proposed": "proposed, not approved yet (tab analyze <book> --approve)"}
           .get(status, "not done yet - recommended: tab analyze <book>"))
     print("\nNo AI was used for this plan, and nothing was sent anywhere.")
-    if status != "approved":
+    if pages:
+        if ocr_enabled:
+            print("Next: tab auto <book> checks local OCR and extracts the scanned pages before translation.")
+    elif status != "approved":
         print("Next: let the lead AI study the book first:  tab analyze <book>")
     else:
         print("Next: try a small real test first:  tab start <book> --limit 3   then  tab status")
@@ -832,7 +857,7 @@ def cmd_start(args):
         polish_report = _whole_book_polish(s, db, job_id)
         extraction = s.data.get("extraction", {})
         r = export_job(
-            db, job_id, s.workspace / "output", document=export_document,
+            db, job_id, s.output_dir, document=export_document,
             with_figures=ex.get("figures", True),
             layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
             audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
@@ -1132,7 +1157,7 @@ def cmd_export(args):
             return EXIT_CONFIG
         from .prepare import load_document
         polish_report = _whole_book_polish(s, db, jid)
-        r = export_job(db, jid, Path(args.out) if args.out else s.workspace / "output", args.allow_unverified,
+        r = export_job(db, jid, Path(args.out) if args.out else s.output_dir, args.allow_unverified,
                         document=load_document(s.workspace / "jobs" / jid / "document.json"),
                         layout_fix=ex.get("layout_fix", True), highlight=ex.get("highlight", True),
                         audit_emphasis=ex.get("audit_emphasis", True), figure_audit=ex.get("figure_audit", True),
@@ -1341,7 +1366,8 @@ def _run_book_audit(s, db, jid: str, vault: Path | None = None) -> dict:
         if doc:
             source_inventory = _source_visual_inventory(doc, manifest.get("asset_inventory") or [])
         for note in sorted(vault.rglob("*.md")):
-            if note.name in ("00 - Layout report.md", "00 - Asset audit.md", "00 - Book audit.md",
+            if ".layout-backup" in note.relative_to(vault).parts or note.name in (
+                             "00 - Layout report.md", "00 - Asset audit.md", "00 - Book audit.md",
                              "00 - Visual check.md", "00 - Note second opinion.md"):
                 continue
             text = note.read_text(encoding="utf-8")
@@ -1618,16 +1644,19 @@ def _continuation_reviewers(s):
     return [callback_for(bundle) for bundle in bundles]
 
 
+def _last_export_path(db, job_id):
+    done = [event for event in db.events(job_id, limit=100000) if event["type"] == "exported"]
+    return Path(done[-1]["data"]["path"]) if done else None
+
+
 def cmd_open(args):
     """Open the folder with the translated book in the file manager (Explorer / Finder)."""
     s = _settings(args)
     db = _ledger(s)
-    target = s.workspace / "output"
+    target = s.output_dir
     try:
         jid = _resolve_job(db, args.job)
-        done = [e for e in db.events(jid, limit=100000) if e["type"] == "exported"]
-        if done:
-            target = Path(done[-1]["data"]["path"])
+        target = _last_export_path(db, jid) or target
     except SystemExit:
         pass
     if args.what == "books":
@@ -1664,7 +1693,11 @@ def _coverage_result(s, db, jid, *, notes_dir=None):
     settings_data = getattr(s, "data", {})
     if doc is None:
         doc = prepare_document(db.job(jid)["source_path"], settings_data.get("extraction", {}), ocr=False)
-    output_root = s.workspace / "output"
+    if notes_dir is None and hasattr(db, "events"):
+        previous = _last_export_path(db, jid)
+        if previous is not None and previous.is_dir():
+            notes_dir = previous
+    output_root = getattr(s, "output_dir", s.workspace / "output")
     if notes_dir is None and output_root.is_dir():
         for manifest_path in output_root.glob("*/manifest.json"):
             try:
@@ -1764,7 +1797,7 @@ def cmd_merge(args):
     from .pipeline import drop_duplicate_title_headings
     drop_duplicate_title_headings(book["chapters"])
     fmts = [f.strip() for f in args.format.split(",") if f.strip()]
-    paths = exporters.export(book, Path(args.out) if args.out else s.workspace / "output" / "merged",
+    paths = exporters.export(book, Path(args.out) if args.out else s.output_dir / "merged",
                               fmts, split=args.split)
     report = book.get("merge_report")
     human = f"Merged {len(jids)} book(s) into {len(paths)} file(s)."
@@ -1826,9 +1859,11 @@ def build_parser():
     p.add_argument("--json", action="store_true", help="machine-readable output")
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("setup", help="friendly setup wizard (choose AI tools, models, language)")
-    sp.add_argument("--easy", action="store_true", help="choose a language and one tool with guided defaults")
-    sp.add_argument("--quick", action="store_true", help="accept recommended choices")
-    sp.add_argument("--non-interactive", action="store_true")
+    modes = sp.add_mutually_exclusive_group()
+    modes.add_argument("--menu", action="store_true", help="configure roles, language, OCR and output folder")
+    modes.add_argument("--easy", action="store_true", help="choose a language and one tool with guided defaults")
+    modes.add_argument("--quick", action="store_true", help="accept recommended choices")
+    modes.add_argument("--non-interactive", action="store_true")
     sp.add_argument("--target")
     sp.add_argument("--translator")
     sp.add_argument("--reviewer")
